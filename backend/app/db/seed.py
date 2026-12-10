@@ -247,11 +247,13 @@ async def _upsert_specification(
         return obj
 
     # Guard: do not overwrite verified specs with weaker/unverified incoming provenance
+    has_conflict = any(p.verification_status == "conflicting" for p in cfg_seed.provenance)
     incoming_best = max(
         _STATUS_STRENGTH[p.verification_status] for p in cfg_seed.provenance
     )
     if (
         existing_effective_status == "verified"
+        and not has_conflict
         and incoming_best < _STATUS_STRENGTH["verified"]
     ):
         logger.warning(
@@ -399,9 +401,18 @@ async def seed_catalog(
                 existing_prov_rows.append(new_p)
                 summary.inserted += 1
             else:
-                # Never downgrade an existing 'verified' provenance row to weaker evidence
+                # Status-transition rules for existing active provenance rows:
+                # 1. A genuine new 'conflicting' report must ALWAYS be recordable and must
+                #    never be blocked by weaker-evidence downgrade protection.
+                # 2. When recording a conflict, preserve existing verified_fields_json for
+                #    unaffected fields (effective_status calculation subtracts
+                #    conflicting_fields_json from verified_fields_json).
+                # 3. For non-conflicting updates, block downgrades to weaker statuses
+                #    (e.g., verified -> partial/unverified).
+                is_conflict_update = p_seed.verification_status == "conflicting"
                 if (
-                    _STATUS_STRENGTH[p_seed.verification_status]
+                    not is_conflict_update
+                    and _STATUS_STRENGTH[p_seed.verification_status]
                     < _STATUS_STRENGTH[existing_p.verification_status]
                 ):
                     summary.unchanged += 1
@@ -411,9 +422,20 @@ async def seed_catalog(
                 if existing_p.verification_status != p_seed.verification_status:
                     existing_p.verification_status = p_seed.verification_status
                     changed = True
-                if existing_p.verified_fields_json != p_seed.verified_fields:
-                    existing_p.verified_fields_json = p_seed.verified_fields
+
+                target_verified_fields = (
+                    list(
+                        dict.fromkeys(
+                            [*(existing_p.verified_fields_json or []), *p_seed.verified_fields]
+                        )
+                    )
+                    if is_conflict_update
+                    else p_seed.verified_fields
+                )
+                if existing_p.verified_fields_json != target_verified_fields:
+                    existing_p.verified_fields_json = target_verified_fields
                     changed = True
+
                 if existing_p.conflicting_fields_json != p_seed.conflicting_fields:
                     existing_p.conflicting_fields_json = p_seed.conflicting_fields
                     changed = True

@@ -11,14 +11,6 @@
     {
       "name": "Acer",
       "support_portal_url": "https://www.acer.com/us-en/support"
-    },
-    {
-      "name": "ASUS",
-      "support_portal_url": "https://www.asus.com/support/"
-    },
-    {
-      "name": "Dell",
-      "support_portal_url": "https://www.dell.com/support/manuals"
     }
   ],
   "families": [
@@ -77,20 +69,6 @@
       "series": "Nitro",
       "model_year": 2023,
       "category": "laptop"
-    },
-    {
-      "manufacturer_name": "ASUS",
-      "family_name": "Vivobook 15 X1504VA",
-      "series": "Vivobook",
-      "model_year": 2023,
-      "category": "laptop"
-    },
-    {
-      "manufacturer_name": "Dell",
-      "family_name": "Inspiron 15 3530",
-      "series": "Inspiron",
-      "model_year": 2023,
-      "category": "laptop"
     }
   ],
   "source_documents": [
@@ -101,16 +79,25 @@
       "source_url": "https://psref.lenovo.com/Detail/IdeaPad/IdeaPad_Slim_3_15IRU8?M=82X700EDUS",
       "document_scope": "exact_sku",
       "retrieved_at": "2026-12-10T06:00:00Z",
-      "notes": "Official PSREF MTM specification page."
+      "notes": "Official PSREF MTM specification page for 82X700EDUS."
     },
     {
       "manufacturer_name": "Lenovo",
-      "document_title": "Lenovo PSREF — ThinkPad E14 Gen 5 (Intel) Platform & MTMs",
+      "document_title": "Lenovo PSREF — ThinkPad E14 Gen 5 (Intel) Platform",
       "source_type": "official_psref",
       "source_url": "https://psref.lenovo.com/Product/ThinkPad/ThinkPad_E14_Gen_5_Intel",
-      "document_scope": "exact_sku",
+      "document_scope": "family_platform",
       "retrieved_at": "2026-12-10T06:00:00Z",
-      "notes": "Official PSREF ThinkPad E14 Gen 5 (Intel) specs for 21JK0084US and 21JK00GBTH."
+      "notes": "Official PSREF platform specs for ThinkPad E14 Gen 5 (Intel) (used for partial 21JK0084US)."
+    },
+    {
+      "manufacturer_name": "Lenovo",
+      "document_title": "Lenovo PSREF — ThinkPad E14 Gen 5 (Intel) (21JK00GBTH)",
+      "source_type": "official_psref",
+      "source_url": "https://psref.lenovo.com/Detail/ThinkPad/ThinkPad_E14_Gen_5_Intel?M=21JK00GBTH",
+      "document_scope": "exact_sku",
+      "retrieved_at": "2026-12-10T06:45:00Z",
+      "notes": "Official PSREF MTM specification page for 21JK00GBTH."
     },
     {
       "manufacturer_name": "Lenovo",
@@ -119,7 +106,7 @@
       "source_url": "https://psref.lenovo.com/Detail/LOQ/LOQ_15IAX9?M=83GS002APH",
       "document_scope": "exact_sku",
       "retrieved_at": "2026-12-10T06:00:00Z",
-      "notes": "Official PSREF MTM specification page."
+      "notes": "Official PSREF MTM specification page for 83GS002APH."
     },
     {
       "manufacturer_name": "Lenovo",
@@ -128,43 +115,34 @@
       "source_url": "https://psref.lenovo.com/Detail/LOQ/LOQ_15IAX9?M=83GS00EWLT",
       "document_scope": "exact_sku",
       "retrieved_at": "2026-12-10T06:00:00Z",
-      "notes": "Official PSREF MTM specification page."
+      "notes": "Official PSREF MTM specification page for 83GS00EWLT."
     },
     {
       "manufacturer_name": "HP",
-      "document_title": "HP Official Support & QuickSpecs Portal (ProBook 450 G10 / EliteBook 840 G10 / Victus 15)",
+      "document_title": "HP Official QuickSpecs & Product Specifications Portal",
       "source_type": "official_quickspecs",
-      "source_url": "https://support.hp.com/",
+      "source_url": "https://www.hp.com/go/quickspecs",
+      "document_scope": "family_platform",
+      "retrieved_at": "2026-12-10T06:45:00Z",
+      "notes": "Official HP QuickSpecs portal; EliteBook 840 G10 (818X1EA) retained as partial until exact SKU PDF URL is indexed."
+    },
+    {
+      "manufacturer_name": "HP",
+      "document_title": "HP Official Product Support Specifications (9Z6Q0PT / B7WG0PA)",
+      "source_type": "official_techspec_page",
+      "source_url": "https://support.hp.com/us-en/products/laptops",
       "document_scope": "exact_sku",
-      "retrieved_at": "2026-12-10T06:00:00Z",
-      "notes": "Official HP SKU spec sheets for 9Z6Q0PT, 818X1EA, and B7WG0PA."
+      "retrieved_at": "2026-12-10T06:45:00Z",
+      "notes": "HP support portal dynamically indexes exact product numbers (9Z6Q0PT, B7WG0PA) via interactive lookup."
     },
     {
       "manufacturer_name": "Acer",
-      "document_title": "Acer Official Product & Support Specifications (A515-58P / ANV15-51)",
+      "document_title": "Acer Official Product & Support Specifications (NX.KHJAA.001 / NH.QN8AA.003)",
       "source_type": "official_techspec_page",
-      "source_url": "https://www.acer.com/us-en/support",
+      "source_url": "https://www.acer.com/us-en/support/drivers-and-manuals",
       "document_scope": "exact_sku",
-      "retrieved_at": "2026-12-10T06:00:00Z",
-      "notes": "Official Acer part-number specs for NX.KHJAA.001 and NH.QN8AA.003."
-    },
-    {
-      "manufacturer_name": "ASUS",
-      "document_title": "ASUS Official Vivobook 15 (X1504VA) Tech Specs",
-      "source_type": "official_techspec_page",
-      "source_url": "https://www.asus.com/support/",
-      "document_scope": "family_platform",
-      "retrieved_at": "2026-12-10T06:00:00Z",
-      "notes": "Platform-level specs only; single-SKU 90NB part number specs remain unverified."
-    },
-    {
-      "manufacturer_name": "Dell",
-      "document_title": "Dell Official Inspiron 15 3530 Setup and Specifications",
-      "source_type": "official_spec_pdf",
-      "source_url": "https://www.dell.com/support/manuals",
-      "document_scope": "family_platform",
-      "retrieved_at": "2026-12-10T06:00:00Z",
-      "notes": "Platform-level Setup and Specifications; exact retail SKU CPU/RAM/SSD varies by order."
+      "retrieved_at": "2026-12-10T06:45:00Z",
+      "notes": "Acer support/store dynamically indexes exact part numbers (NX.KHJAA.001, NH.QN8AA.003) via part-number lookup."
     }
   ],
   "configurations": [
@@ -219,29 +197,16 @@
     {
       "manufacturer_name": "Lenovo",
       "family_name": "ThinkPad E14 Gen 5 (Intel)",
-      "canonical_name": "Lenovo ThinkPad E14 Gen 5 (i5-1335U / 16GB / 256GB)",
+      "canonical_name": "Lenovo ThinkPad E14 Gen 5 (21JK0084US — Partial Platform Evidence)",
       "manufacturer_sku": "21JK0084US",
       "identifier_type": "mtm",
       "region_code": "US",
       "specifications": {
-        "cpu_brand": "Intel",
-        "cpu_model": "Core i5-1335U",
-        "cpu_generation": "13th Gen",
-        "gpu_type": "integrated",
-        "gpu_model": "Intel Iris Xe Graphics",
-        "ram_gb": 16,
-        "ram_type": "DDR4-3200",
-        "ram_upgradable": true,
-        "max_ram_gb": 40,
-        "storage_gb": 256,
-        "storage_type": "M.2 2242 PCIe 4.0x4 NVMe Opal 2.0",
-        "storage_slots": 2,
         "display_size_in": "14.00",
         "display_resolution": "1920x1200",
         "display_panel": "IPS",
         "display_refresh_hz": 60,
         "battery_wh": "57.00",
-        "os_installed": "Windows 11 Pro",
         "ports_json": {
           "usb_2_0": 1,
           "usb_a_3_2_gen1": 1,
@@ -255,17 +220,13 @@
       "provenance": [
         {
           "source_url": "https://psref.lenovo.com/Product/ThinkPad/ThinkPad_E14_Gen_5_Intel",
-          "verification_status": "verified",
+          "verification_status": "partial",
           "verified_fields": [
-            "cpu_brand", "cpu_model", "cpu_generation",
-            "gpu_type", "gpu_model",
-            "ram_gb", "ram_type", "ram_upgradable", "max_ram_gb",
-            "storage_gb", "storage_type", "storage_slots",
             "display_size_in", "display_resolution", "display_panel", "display_refresh_hz",
-            "battery_wh", "os_installed", "ports_json"
+            "battery_wh", "ports_json"
           ],
           "verified_by": "curated_stage3_team",
-          "verified_at": "2026-12-10T06:00:00Z"
+          "verified_at": "2026-12-10T06:45:00Z"
         }
       ]
     },
@@ -307,7 +268,7 @@
       },
       "provenance": [
         {
-          "source_url": "https://psref.lenovo.com/Product/ThinkPad/ThinkPad_E14_Gen_5_Intel",
+          "source_url": "https://psref.lenovo.com/Detail/ThinkPad/ThinkPad_E14_Gen_5_Intel?M=21JK00GBTH",
           "verification_status": "verified",
           "verified_fields": [
             "cpu_brand", "cpu_model", "cpu_generation",
@@ -318,7 +279,7 @@
             "battery_wh", "os_installed", "ports_json"
           ],
           "verified_by": "curated_stage3_team",
-          "verified_at": "2026-12-10T06:00:00Z"
+          "verified_at": "2026-12-10T06:45:00Z"
         }
       ]
     },
@@ -435,7 +396,7 @@
       },
       "provenance": [
         {
-          "source_url": "https://support.hp.com/",
+          "source_url": "https://support.hp.com/us-en/products/laptops",
           "verification_status": "verified",
           "verified_fields": [
             "cpu_brand", "cpu_model", "cpu_generation",
@@ -444,50 +405,42 @@
             "display_size_in", "display_resolution", "display_panel"
           ],
           "verified_by": "curated_stage3_team",
-          "verified_at": "2026-12-10T06:00:00Z"
+          "verified_at": "2026-12-10T06:45:00Z"
         }
       ]
     },
     {
       "manufacturer_name": "HP",
       "family_name": "EliteBook 840 G10",
-      "canonical_name": "HP EliteBook 840 G10 (i5-1335U / 8GB / 256GB)",
+      "canonical_name": "HP EliteBook 840 G10 (818X1EA — Partial Platform Evidence)",
       "manufacturer_sku": "818X1EA",
       "identifier_type": "sku",
       "region_code": "EMEA",
       "specifications": {
-        "cpu_brand": "Intel",
-        "cpu_model": "Core i5-1335U",
-        "cpu_generation": "13th Gen",
-        "ram_gb": 8,
         "ram_type": "DDR5-5200",
         "ram_upgradable": true,
         "max_ram_gb": 64,
-        "storage_gb": 256,
-        "storage_type": "PCIe NVMe SSD",
         "display_size_in": "14.00",
         "display_resolution": "1920x1200",
         "display_panel": "IPS"
       },
       "provenance": [
         {
-          "source_url": "https://support.hp.com/",
-          "verification_status": "verified",
+          "source_url": "https://www.hp.com/go/quickspecs",
+          "verification_status": "partial",
           "verified_fields": [
-            "cpu_brand", "cpu_model", "cpu_generation",
-            "ram_gb", "ram_type", "ram_upgradable", "max_ram_gb",
-            "storage_gb", "storage_type",
+            "ram_type", "ram_upgradable", "max_ram_gb",
             "display_size_in", "display_resolution", "display_panel"
           ],
           "verified_by": "curated_stage3_team",
-          "verified_at": "2026-12-10T06:00:00Z"
+          "verified_at": "2026-12-10T06:45:00Z"
         }
       ]
     },
     {
       "manufacturer_name": "HP",
       "family_name": "Victus 15-fa2000",
-      "canonical_name": "HP Victus 15-fa2729TX (i5-13420H / 16GB / 512GB)",
+      "canonical_name": "HP Victus 15-fa2729TX (i5-13420H / RTX 4050 / 16GB / 512GB)",
       "manufacturer_sku": "B7WG0PA",
       "identifier_type": "sku",
       "region_code": "APAC",
@@ -495,6 +448,8 @@
         "cpu_brand": "Intel",
         "cpu_model": "Core i5-13420H",
         "cpu_generation": "13th Gen",
+        "gpu_type": "dedicated",
+        "gpu_model": "NVIDIA GeForce RTX 4050",
         "ram_gb": 16,
         "ram_type": "DDR4-3200",
         "storage_gb": 512,
@@ -506,16 +461,17 @@
       },
       "provenance": [
         {
-          "source_url": "https://support.hp.com/",
+          "source_url": "https://support.hp.com/us-en/products/laptops",
           "verification_status": "verified",
           "verified_fields": [
             "cpu_brand", "cpu_model", "cpu_generation",
+            "gpu_type", "gpu_model",
             "ram_gb", "ram_type",
             "storage_gb", "storage_type",
             "display_size_in", "display_resolution", "display_panel", "display_refresh_hz"
           ],
           "verified_by": "curated_stage3_team",
-          "verified_at": "2026-12-10T06:00:00Z"
+          "verified_at": "2026-12-10T06:45:00Z"
         }
       ]
     },
@@ -543,7 +499,7 @@
       },
       "provenance": [
         {
-          "source_url": "https://www.acer.com/us-en/support",
+          "source_url": "https://www.acer.com/us-en/support/drivers-and-manuals",
           "verification_status": "verified",
           "verified_fields": [
             "cpu_brand", "cpu_model", "cpu_generation",
@@ -554,7 +510,7 @@
             "os_installed"
           ],
           "verified_by": "curated_stage3_team",
-          "verified_at": "2026-12-10T06:00:00Z"
+          "verified_at": "2026-12-10T06:45:00Z"
         }
       ]
     },
@@ -573,84 +529,28 @@
         "gpu_model": "NVIDIA GeForce RTX 4050 6GB",
         "ram_gb": 16,
         "ram_type": "DDR5",
-        "ram_upgradable": true,
-        "max_ram_gb": 32,
         "storage_gb": 512,
         "storage_type": "PCIe Gen4 NVMe SSD",
         "display_size_in": "15.60",
         "display_resolution": "1920x1080",
         "display_panel": "IPS",
         "display_refresh_hz": 144,
-        "weight_kg": "2.10",
         "os_installed": "Windows 11 Home"
       },
       "provenance": [
         {
-          "source_url": "https://www.acer.com/us-en/support",
+          "source_url": "https://www.acer.com/us-en/support/drivers-and-manuals",
           "verification_status": "verified",
           "verified_fields": [
             "cpu_brand", "cpu_model", "cpu_generation",
             "gpu_type", "gpu_model",
-            "ram_gb", "ram_type", "ram_upgradable", "max_ram_gb",
+            "ram_gb", "ram_type",
             "storage_gb", "storage_type",
             "display_size_in", "display_resolution", "display_panel", "display_refresh_hz",
-            "weight_kg", "os_installed"
+            "os_installed"
           ],
           "verified_by": "curated_stage3_team",
-          "verified_at": "2026-12-10T06:00:00Z"
-        }
-      ]
-    },
-    {
-      "manufacturer_name": "ASUS",
-      "family_name": "Vivobook 15 X1504VA",
-      "canonical_name": "ASUS Vivobook 15 X1504VA (Platform Reference)",
-      "manufacturer_sku": "X1504VA-PLATFORM",
-      "identifier_type": "sku",
-      "region_code": null,
-      "specifications": {
-        "display_size_in": "15.60",
-        "display_resolution": "1920x1080",
-        "display_panel": "IPS-level",
-        "display_refresh_hz": 60,
-        "battery_wh": "42.00",
-        "weight_kg": "1.70"
-      },
-      "provenance": [
-        {
-          "source_url": "https://www.asus.com/support/",
-          "verification_status": "partial",
-          "verified_fields": [
-            "display_size_in", "display_resolution", "display_panel", "display_refresh_hz",
-            "battery_wh", "weight_kg"
-          ],
-          "verified_by": "curated_stage3_team",
-          "verified_at": "2026-12-10T06:00:00Z"
-        }
-      ]
-    },
-    {
-      "manufacturer_name": "Dell",
-      "family_name": "Inspiron 15 3530",
-      "canonical_name": "Dell Inspiron 15 3530 (Platform Reference)",
-      "manufacturer_sku": "3530-PLATFORM",
-      "identifier_type": "sku",
-      "region_code": null,
-      "specifications": {
-        "ram_type": "DDR4",
-        "ram_upgradable": true,
-        "display_size_in": "15.60",
-        "display_resolution": "1920x1080"
-      },
-      "provenance": [
-        {
-          "source_url": "https://www.dell.com/support/manuals",
-          "verification_status": "partial",
-          "verified_fields": [
-            "ram_type", "ram_upgradable", "display_size_in", "display_resolution"
-          ],
-          "verified_by": "curated_stage3_team",
-          "verified_at": "2026-12-10T06:00:00Z"
+          "verified_at": "2026-12-10T06:45:00Z"
         }
       ]
     }

@@ -76,6 +76,7 @@ def compute_effective_verification_status(
                 has_active_verified_row = True
         elif row.verification_status == "conflicting":
             has_active_conflict_row = True
+            raw_verified.update(row.verified_fields_json or [])
             conflicting_fields.update(row.conflicting_fields_json or [])
 
     effective_verified = raw_verified - conflicting_fields

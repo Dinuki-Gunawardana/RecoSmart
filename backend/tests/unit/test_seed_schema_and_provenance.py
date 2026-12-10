@@ -19,10 +19,10 @@ from app.services.provenance import compute_effective_verification_status
 def test_curated_seed_dataset_validates_cleanly() -> None:
     """The curated JSON dataset must pass full Pydantic validation."""
     dataset = load_seed_dataset(DEFAULT_SEED_FILE)
-    assert len(dataset.manufacturers) == 5
-    assert len(dataset.families) == 10
+    assert len(dataset.manufacturers) == 3
+    assert len(dataset.families) == 8
     assert len(dataset.source_documents) == 8
-    assert len(dataset.configurations) == 12
+    assert len(dataset.configurations) == 10
 
 
 def test_sku_identifier_and_region_normalization() -> None:
