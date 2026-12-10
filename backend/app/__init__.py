@@ -1,0 +1,1 @@
+"""RecoSmart backend application package."""

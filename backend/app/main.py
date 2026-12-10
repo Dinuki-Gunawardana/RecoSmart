@@ -1,0 +1,41 @@
+"""FastAPI application factory and lifespan management."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from app.api.v1.router import api_v1_router
+from app.core.config import Settings, get_settings
+from app.db.session import create_engine_from_settings, create_session_factory
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Build and configure the FastAPI application."""
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        active_settings = settings or get_settings()
+        engine = create_engine_from_settings(active_settings)
+        application.state.settings = active_settings
+        application.state.engine = engine
+        application.state.session_factory = create_session_factory(engine)
+        try:
+            yield
+        finally:
+            await engine.dispose()
+
+    app_name = settings.APP_NAME if settings is not None else "RecoSmart API"
+    api_prefix = settings.API_V1_PREFIX if settings is not None else "/api/v1"
+    debug = settings.APP_DEBUG if settings is not None else False
+
+    application = FastAPI(
+        title=app_name,
+        debug=debug,
+        lifespan=lifespan,
+    )
+    application.include_router(api_v1_router, prefix=api_prefix)
+    return application
+
+
+app = create_app()
