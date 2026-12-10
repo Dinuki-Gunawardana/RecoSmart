@@ -36,6 +36,24 @@ class Settings(BaseSettings):
 
     DB_ECHO: bool = False
 
+    # Kapruka MCP (Read-Only Integration)
+    KAPRUKA_MCP_ENDPOINT: str = Field(
+        default="https://mcp.kapruka.com/mcp", min_length=1
+    )
+    KAPRUKA_MCP_TIMEOUT_SECONDS: float = Field(default=20.0, ge=1.0, le=120.0)
+    KAPRUKA_MCP_MAX_REQUESTS_PER_MINUTE: int = Field(default=30, ge=1, le=60)
+    KAPRUKA_FRESHNESS_THRESHOLD_HOURS: int = Field(default=24, ge=1, le=720)
+    KAPRUKA_DETAIL_CACHE_TTL_SECONDS: int = Field(default=1800, ge=0, le=3600)
+
+    @field_validator("KAPRUKA_MCP_ENDPOINT")
+    @classmethod
+    def validate_mcp_endpoint(cls, value: str) -> str:
+        """Ensure the MCP endpoint is a valid http/https URL."""
+        cleaned = value.strip()
+        if not cleaned.startswith(("http://", "https://")):
+            raise ValueError("KAPRUKA_MCP_ENDPOINT must start with http:// or https://.")
+        return cleaned
+
     @field_validator("POSTGRES_PASSWORD")
     @classmethod
     def validate_password_not_blank(cls, value: SecretStr) -> SecretStr:

@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from app.api.v1.router import api_v1_router
 from app.core.config import Settings, get_settings
 from app.db.session import create_engine_from_settings, create_session_factory
+from app.integrations.kapruka_mcp.client import KaprukaMCPClient
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -20,6 +21,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         application.state.settings = active_settings
         application.state.engine = engine
         application.state.session_factory = create_session_factory(engine)
+        application.state.kapruka_client = KaprukaMCPClient(
+            endpoint=active_settings.KAPRUKA_MCP_ENDPOINT,
+            timeout_seconds=active_settings.KAPRUKA_MCP_TIMEOUT_SECONDS,
+            max_requests_per_minute=active_settings.KAPRUKA_MCP_MAX_REQUESTS_PER_MINUTE,
+            detail_cache_ttl_seconds=active_settings.KAPRUKA_DETAIL_CACHE_TTL_SECONDS,
+        )
         try:
             yield
         finally:
