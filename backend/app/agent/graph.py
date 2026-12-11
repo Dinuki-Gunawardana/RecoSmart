@@ -1,0 +1,504 @@
+"""LangGraph StateGraph orchestrating model-driven tool calling and grounded fallback."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langgraph.graph import END, StateGraph
+from langgraph.prebuilt import ToolNode, tools_condition
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agent.extractor import extract_constraints
+from app.agent.state import RecoSmartAgentState
+from app.agent.tools import build_agent_tools
+from app.rag.embeddings import EmbeddingProvider
+from app.schemas.assistant import AssistantRecommendResponse, ProductConstraints
+
+_SYSTEM_PROMPT = (
+    "You are RecoSmart, a factual laptop discovery assistant for Sri Lanka. "
+    "You MUST use the provided read-only tools to search verified configurations, "
+    "inspect details, compare 2-4 laptops, and retrieve RAG product knowledge. "
+    "Never invent prices, stock statuses, specifications, or source URLs. "
+    "Always enforce hard constraints via search_verified_laptops and clearly "
+    "distinguish 'verified' from 'partial' configurations."
+)
+
+
+def _extract_tool_outputs(
+    messages: list[Any],
+) -> tuple[
+    list[dict[str, Any]],
+    dict[str, Any] | None,
+    list[dict[str, Any]],
+    list[str],
+]:
+    """Collect structured recommendations, comparison, RAG citations, and tool names."""
+    recommendations: list[dict[str, Any]] = []
+    comparison: dict[str, Any] | None = None
+    rag_citations: list[dict[str, Any]] = []
+    tool_calls_made: list[str] = []
+
+    for msg in messages:
+        if isinstance(msg, AIMessage) and getattr(msg, "tool_calls", None):
+            for tc in msg.tool_calls:
+                name = tc.get("name")
+                if name:
+                    tool_calls_made.append(name)
+        elif isinstance(msg, ToolMessage):
+            try:
+                payload = json.loads(str(msg.content))
+            except json.JSONDecodeError:
+                continue
+            if msg.name == "search_verified_laptops" and isinstance(payload, list):
+                recommendations = payload
+            elif msg.name == "get_laptop_details" and isinstance(payload, dict) and "error" not in payload:
+                if not recommendations:
+                    recommendations = [payload]
+            elif msg.name == "compare_laptops" and isinstance(payload, dict) and "error" not in payload:
+                comparison = payload
+            elif msg.name == "retrieve_product_knowledge" and isinstance(payload, list):
+                rag_citations = [
+                    item.get("metadata", {})
+                    for item in payload
+                    if isinstance(item, dict) and "metadata" in item
+                ]
+
+    return recommendations, comparison, rag_citations, tool_calls_made
+
+
+def _format_fallback_answer(
+    constraints: ProductConstraints,
+    candidates: list[dict[str, Any]],
+    comparison: dict[str, Any] | None,
+    rag_evidence: list[dict[str, Any]],
+) -> str:
+    """Synthesize a grounded deterministic answer without an LLM."""
+    if not candidates:
+        parts = ["No verified laptop configurations matched all of your hard constraints."]
+        if constraints.max_budget_lkr is not None:
+            parts.append(
+                "Note: Budget filtering only matches configurations with a linked, "
+                "fresh Kapruka listing within LKR "
+                f"{constraints.max_budget_lkr:,.0f}."
+            )
+        if constraints.in_stock_only:
+            parts.append(
+                "In-stock filtering requires an active matched Kapruka listing with "
+                "confirmed 'in_stock' availability."
+            )
+        parts.append("Try relaxing budget, RAM, storage, or stock filters.")
+        return " ".join(parts)
+
+    lines = [
+        f"Found {len(candidates)} eligible configuration(s) matching your constraints "
+        "(deterministic grounded mode):"
+    ]
+    for idx, item in enumerate(candidates, 1):
+        specs = item.get("verified_specs", {})
+        spec_bits = []
+        if "cpu_model" in specs:
+            spec_bits.append(str(specs["cpu_model"]))
+        elif "cpu_brand" in specs:
+            spec_bits.append(str(specs["cpu_brand"]))
+        if "ram_gb" in specs:
+            spec_bits.append(f"{specs['ram_gb']}GB RAM")
+        if "storage_gb" in specs:
+            spec_bits.append(f"{specs['storage_gb']}GB storage")
+        if "display_size_in" in specs:
+            spec_bits.append(f"{specs['display_size_in']}\" display")
+
+        price = item.get("lowest_fresh_price_lkr")
+        price_str = (
+            f"LKR {price:,.0f} (Kapruka)" if price is not None else "No fresh Kapruka offer linked"
+        )
+        status = item.get("verification_status", "unknown")
+        caveat = " [partial specs — only verified fields shown]" if status == "partial" else ""
+        lines.append(
+            f"{idx}. {item['canonical_name']} ({status}{caveat}): "
+            f"{', '.join(spec_bits) or 'verified specs limited'} | {price_str}"
+        )
+
+    if comparison and comparison.get("highlights"):
+        highlights = comparison["highlights"]
+        hl_bits = [f"{k.replace('_', ' ')}: {v}" for k, v in highlights.items()]
+        lines.append("Comparison highlights: " + "; ".join(hl_bits) + ".")
+
+    if rag_evidence:
+        lines.append(
+            f"Supporting RAG knowledge retrieved from {len(rag_evidence)} curated document(s)."
+        )
+
+    return "\n".join(lines)
+
+
+def _find_unsupported_claims(
+    raw_answer: str,
+    recommendations: list[dict[str, Any]],
+) -> list[str]:
+    """Check explicit RAM, storage, price, and stock claims against tool outputs."""
+    lowered = raw_answer.lower()
+    issues: list[str] = []
+
+    allowed_rams = {
+        int(rec["verified_specs"]["ram_gb"])
+        for rec in recommendations
+        if "ram_gb" in rec.get("verified_specs", {})
+    }
+    for m in re.finditer(r"\b(\d+)\s*gb\s*(?:ram|memory)\b", lowered):
+        val = int(m.group(1))
+        if val not in allowed_rams:
+            issues.append(f"Unsupported RAM claim: {val}GB")
+
+    allowed_storages = {
+        int(rec["verified_specs"]["storage_gb"])
+        for rec in recommendations
+        if "storage_gb" in rec.get("verified_specs", {})
+    }
+    for m in re.finditer(r"\b(\d+)\s*gb\s*(?:ssd|nvme|storage|hdd)\b", lowered):
+        val = int(m.group(1))
+        if val not in allowed_storages:
+            issues.append(f"Unsupported storage claim: {val}GB")
+
+    allowed_prices = [
+        float(offer["price_amount"])
+        for rec in recommendations
+        for offer in rec.get("offers", [])
+        if offer.get("currency", "").upper() == "LKR"
+    ]
+    for m in re.finditer(r"\b(?:lkr|rs\.?)\s*([\d,]+(?:\.\d+)?)\b", lowered):
+        price = float(m.group(1).replace(",", ""))
+        if not any(abs(price - ap) <= 1.0 for ap in allowed_prices):
+            issues.append(f"Unsupported price claim: LKR {price:,.0f}")
+
+    allowed_stocks = {
+        offer.get("availability_status")
+        for rec in recommendations
+        for offer in rec.get("offers", [])
+    }
+    if re.search(r"\bin stock\b", lowered) and "in_stock" not in allowed_stocks:
+        issues.append("Unsupported availability claim: in stock")
+    if re.search(r"\bout of stock\b", lowered) and "out_of_stock" not in allowed_stocks:
+        issues.append("Unsupported availability claim: out of stock")
+
+    return issues
+
+
+def _validate_and_render_llm_answer(
+    raw_answer: str,
+    constraints: ProductConstraints,
+    recommendations: list[dict[str, Any]],
+    comparison: dict[str, Any] | None,
+    rag_citations: list[dict[str, Any]],
+) -> str:
+    """Validate LLM claims against tool outputs and render authoritative facts."""
+    cleaned = raw_answer.strip()
+    issues = _find_unsupported_claims(cleaned, recommendations)
+    grounded_summary = _format_fallback_answer(
+        constraints, recommendations, comparison, rag_citations
+    )
+    if issues or not cleaned:
+        note = (
+            "Unsupported or unverified LLM claims were replaced with verified tool facts: "
+            + "; ".join(issues)
+            if issues
+            else "No LLM text produced; rendering verified tool facts:"
+        )
+        return f"{note}\n{grounded_summary}"
+    return cleaned
+
+
+def build_recommendation_graph(
+    session: AsyncSession,
+    embedding_provider: EmbeddingProvider,
+    *,
+    chat_model: BaseChatModel | None = None,
+    freshness_threshold_hours: int = 24,
+):
+    """Compile the LangGraph StateGraph for RecoSmart laptop discovery."""
+    tools = build_agent_tools(
+        session,
+        embedding_provider,
+        freshness_threshold_hours=freshness_threshold_hours,
+    )
+    tools_by_name = {t.name: t for t in tools}
+    tool_node = ToolNode(tools)
+
+    bound_llm = chat_model.bind_tools(tools) if chat_model is not None else None
+    resolved_model_name = (
+        getattr(chat_model, "model_name", None)
+        or getattr(chat_model, "model", None)
+        or (type(chat_model).__name__ if chat_model is not None else None)
+    )
+
+    async def extract_requirements_node(state: RecoSmartAgentState) -> dict[str, Any]:
+        constraints, needs_clarification, questions = extract_constraints(
+            state["user_query"],
+            exclude_stale=state["exclude_stale"],
+        )
+        updates: dict[str, Any] = {
+            "constraints": constraints,
+            "needs_clarification": needs_clarification,
+            "clarification_questions": questions,
+            "response_mode": "llm_tool_calling" if bound_llm is not None else "deterministic_fallback",
+            "model_name": resolved_model_name,
+        }
+        if not needs_clarification and bound_llm is not None:
+            updates["messages"] = [
+                SystemMessage(content=_SYSTEM_PROMPT),
+                HumanMessage(
+                    content=(
+                        f"User request: {state['user_query']}\n"
+                        f"Extracted constraints: {constraints.model_dump_json()}"
+                    )
+                ),
+            ]
+        return updates
+
+    async def ask_clarification_node(state: RecoSmartAgentState) -> dict[str, Any]:
+        questions = state["clarification_questions"]
+        answer = (
+            "Could you clarify a few details so I can filter verified laptops accurately?\n"
+            + "\n".join(f"- {q}" for q in questions)
+        )
+        return {
+            "final_response": AssistantRecommendResponse(
+                response_mode=state["response_mode"],
+                model_name=state["model_name"],
+                needs_clarification=True,
+                clarification_questions=questions,
+                constraints=state["constraints"],
+                answer=answer,
+                recommendations=[],
+                comparison=None,
+                rag_citations=[],
+                tool_calls_made=[],
+            )
+        }
+
+    async def agent_llm_node(state: RecoSmartAgentState) -> dict[str, Any]:
+        assert bound_llm is not None
+        response = await bound_llm.ainvoke(state["messages"])
+        return {"messages": [response]}
+
+    async def synthesize_llm_response_node(state: RecoSmartAgentState) -> dict[str, Any]:
+        recommendations, comparison, rag_citations, tool_calls_made = _extract_tool_outputs(
+            state["messages"]
+        )
+        last_ai = next(
+            (m for m in reversed(state["messages"]) if isinstance(m, AIMessage)),
+            None,
+        )
+        raw_answer = str(last_ai.content) if last_ai and last_ai.content else ""
+        answer = _validate_and_render_llm_answer(
+            raw_answer,
+            state["constraints"],
+            recommendations,
+            comparison,
+            rag_citations,
+        )
+        return {
+            "final_response": AssistantRecommendResponse(
+                response_mode="llm_tool_calling",
+                model_name=state["model_name"],
+                needs_clarification=False,
+                clarification_questions=[],
+                constraints=state["constraints"],
+                answer=answer,
+                recommendations=recommendations,
+                comparison=comparison,
+                rag_citations=rag_citations,
+                tool_calls_made=tool_calls_made,
+            )
+        }
+
+    async def filter_catalogue_node(state: RecoSmartAgentState) -> dict[str, Any]:
+        c = state["constraints"]
+        raw = await tools_by_name["search_verified_laptops"].ainvoke(
+            {
+                "max_budget_lkr": c.max_budget_lkr,
+                "min_ram_gb": c.min_ram_gb,
+                "min_storage_gb": c.min_storage_gb,
+                "cpu_brand": c.cpu_brand,
+                "gpu_type": c.gpu_type,
+                "manufacturer": c.manufacturer,
+                "in_stock_only": c.in_stock_only,
+                "exclude_stale": c.exclude_stale,
+                "limit": state["top_k"],
+            }
+        )
+        candidates = json.loads(raw) if isinstance(raw, str) else []
+        calls = [*state["tool_calls_made"], "search_verified_laptops"]
+        return {"candidate_configs": candidates, "tool_calls_made": calls}
+
+    async def retrieve_rag_context_node(state: RecoSmartAgentState) -> dict[str, Any]:
+        cfg_ids = [c["configuration_id"] for c in state["candidate_configs"]]
+        raw = await tools_by_name["retrieve_product_knowledge"].ainvoke(
+            {
+                "query": state["user_query"],
+                "configuration_ids": cfg_ids,
+                "top_k": state["top_k"],
+            }
+        )
+        parsed = json.loads(raw) if isinstance(raw, str) else []
+        evidence = parsed if isinstance(parsed, list) else []
+        calls = [*state["tool_calls_made"], "retrieve_product_knowledge"]
+        return {"rag_evidence": evidence, "tool_calls_made": calls}
+
+    async def compare_candidates_node(state: RecoSmartAgentState) -> dict[str, Any]:
+        cfg_ids = [c["configuration_id"] for c in state["candidate_configs"][:4]]
+        raw = await tools_by_name["compare_laptops"].ainvoke(
+            {"configuration_ids": cfg_ids}
+        )
+        parsed = json.loads(raw) if isinstance(raw, str) else {}
+        comparison = parsed if isinstance(parsed, dict) and "error" not in parsed else None
+        calls = [*state["tool_calls_made"], "compare_laptops"]
+        return {"comparison_result": comparison, "tool_calls_made": calls}
+
+    async def synthesize_fallback_response_node(
+        state: RecoSmartAgentState,
+    ) -> dict[str, Any]:
+        candidates = state["candidate_configs"]
+        evidence = state["rag_evidence"]
+        comparison = state["comparison_result"]
+        answer = _format_fallback_answer(
+            state["constraints"], candidates, comparison, evidence
+        )
+        citations = [
+            item.get("metadata", {})
+            for item in evidence
+            if isinstance(item, dict) and "metadata" in item
+        ]
+        return {
+            "final_response": AssistantRecommendResponse(
+                response_mode="deterministic_fallback",
+                model_name=None,
+                needs_clarification=False,
+                clarification_questions=[],
+                constraints=state["constraints"],
+                answer=answer,
+                recommendations=candidates,
+                comparison=comparison,
+                rag_citations=citations,
+                tool_calls_made=state["tool_calls_made"],
+            )
+        }
+
+    def route_after_extract(state: RecoSmartAgentState) -> str:
+        if state["needs_clarification"]:
+            return "ask_clarification"
+        if bound_llm is not None:
+            return "agent_llm"
+        return "filter_catalogue"
+
+    def route_after_llm(state: RecoSmartAgentState) -> str:
+        res = tools_condition(state)
+        return "tools" if res == "tools" else "synthesize_llm_response"
+
+    def route_after_filter(state: RecoSmartAgentState) -> str:
+        if not state["candidate_configs"]:
+            return "synthesize_fallback_response"
+        return "retrieve_rag_context"
+
+    def route_after_rag(state: RecoSmartAgentState) -> str:
+        if len(state["candidate_configs"]) >= 2:
+            return "compare_candidates"
+        return "synthesize_fallback_response"
+
+    graph = StateGraph(RecoSmartAgentState)
+    graph.add_node("extract_requirements", extract_requirements_node)
+    graph.add_node("ask_clarification", ask_clarification_node)
+    graph.add_node("agent_llm", agent_llm_node)
+    graph.add_node("tools", tool_node)
+    graph.add_node("synthesize_llm_response", synthesize_llm_response_node)
+    graph.add_node("filter_catalogue", filter_catalogue_node)
+    graph.add_node("retrieve_rag_context", retrieve_rag_context_node)
+    graph.add_node("compare_candidates", compare_candidates_node)
+    graph.add_node("synthesize_fallback_response", synthesize_fallback_response_node)
+
+    graph.set_entry_point("extract_requirements")
+    graph.add_conditional_edges(
+        "extract_requirements",
+        route_after_extract,
+        {
+            "ask_clarification": "ask_clarification",
+            "agent_llm": "agent_llm",
+            "filter_catalogue": "filter_catalogue",
+        },
+    )
+    graph.add_edge("ask_clarification", END)
+    graph.add_conditional_edges(
+        "agent_llm",
+        route_after_llm,
+        {
+            "tools": "tools",
+            "synthesize_llm_response": "synthesize_llm_response",
+        },
+    )
+    graph.add_edge("tools", "agent_llm")
+    graph.add_edge("synthesize_llm_response", END)
+
+    graph.add_conditional_edges(
+        "filter_catalogue",
+        route_after_filter,
+        {
+            "synthesize_fallback_response": "synthesize_fallback_response",
+            "retrieve_rag_context": "retrieve_rag_context",
+        },
+    )
+    graph.add_conditional_edges(
+        "retrieve_rag_context",
+        route_after_rag,
+        {
+            "compare_candidates": "compare_candidates",
+            "synthesize_fallback_response": "synthesize_fallback_response",
+        },
+    )
+    graph.add_edge("compare_candidates", "synthesize_fallback_response")
+    graph.add_edge("synthesize_fallback_response", END)
+
+    return graph.compile()
+
+
+async def run_recommendation_agent(
+    session: AsyncSession,
+    *,
+    query: str,
+    embedding_provider: EmbeddingProvider,
+    chat_model: BaseChatModel | None = None,
+    top_k: int = 5,
+    exclude_stale: bool = True,
+    freshness_threshold_hours: int = 24,
+) -> AssistantRecommendResponse:
+    """Execute the compiled LangGraph recommendation workflow for a single query."""
+    app_graph = build_recommendation_graph(
+        session,
+        embedding_provider,
+        chat_model=chat_model,
+        freshness_threshold_hours=freshness_threshold_hours,
+    )
+    initial_state: RecoSmartAgentState = {
+        "messages": [],
+        "user_query": query,
+        "top_k": top_k,
+        "exclude_stale": exclude_stale,
+        "constraints": ProductConstraints(exclude_stale=exclude_stale),
+        "needs_clarification": False,
+        "clarification_questions": [],
+        "candidate_configs": [],
+        "rag_evidence": [],
+        "comparison_result": None,
+        "tool_calls_made": [],
+        "response_mode": "llm_tool_calling" if chat_model is not None else "deterministic_fallback",
+        "model_name": None,
+        "final_response": None,
+        "error": None,
+    }
+    result = await app_graph.ainvoke(initial_state, config={"recursion_limit": 15})
+    final = result.get("final_response")
+    if final is None:
+        raise RuntimeError("Recommendation graph completed without producing final_response.")
+    return final
