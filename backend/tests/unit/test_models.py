@@ -121,10 +121,11 @@ def test_product_specification_fields_are_nullable() -> None:
     assert spec.storage_gb is None
 
 
-def test_knowledge_document_defers_pgvector_embedding_column() -> None:
-    """Embedding column must remain deferred until pgvector is enabled."""
+def test_knowledge_document_has_pgvector_embedding_column() -> None:
+    """ProductKnowledgeDocument must expose the 384-dim pgvector embedding column."""
     knowledge_cols = set(ProductKnowledgeDocument.__table__.columns.keys())
-    assert "embedding" not in knowledge_cols
+    assert "embedding" in knowledge_cols
+    assert ProductKnowledgeDocument.__table__.columns["embedding"].type.dim == 384
     assert {"id", "configuration_id", "doc_type", "content", "metadata_json", "updated_at"} <= knowledge_cols
 
 

@@ -1,4 +1,4 @@
-"""Verified product knowledge document ORM model (RAG / pgvector deferred)."""
+"""Verified product knowledge document ORM model with pgvector embedding."""
 
 from __future__ import annotations
 
@@ -6,7 +6,17 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text, func, text
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -18,17 +28,18 @@ if TYPE_CHECKING:
 
 
 class ProductKnowledgeDocument(Base):
-    """Curated, provenance-grounded text chunks for future RAG retrieval.
-
-    Note: The `embedding` column (`VECTOR(384)` for `all-MiniLM-L6-v2`) is
-    intentionally deferred until `pgvector` is installed in the RAG stage.
-    """
+    """Curated, provenance-grounded text chunks for RAG retrieval."""
 
     __tablename__ = "product_knowledge_documents"
     __table_args__ = (
         CheckConstraint(
             "doc_type IN ('spec_summary', 'use_case_notes', 'tradeoff_notes')",
             name="ck_product_knowledge_docs_doc_type",
+        ),
+        UniqueConstraint(
+            "configuration_id",
+            "doc_type",
+            name="uq_product_knowledge_docs_config_doc_type",
         ),
     )
 
@@ -52,6 +63,10 @@ class ProductKnowledgeDocument(Base):
         nullable=False,
         default=dict,
         server_default=text("'{}'::jsonb"),
+    )
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(384),
+        nullable=True,
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
