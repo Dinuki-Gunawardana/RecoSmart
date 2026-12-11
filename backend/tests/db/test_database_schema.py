@@ -128,7 +128,52 @@ async def test_schema_tables_indexes_and_trigger_exist(db_session: AsyncSession)
 
     assert trigger_exists is True
     assert func_exists is True
-    assert pgvector_enabled is False
+    assert pgvector_enabled is True
+
+
+@pytest.mark.asyncio
+async def test_pgvector_384_cosine_similarity(db_session: AsyncSession) -> None:
+    """PostgreSQL pgvector extension must support VECTOR(384) and cosine similarity."""
+    ext_version = (
+        await db_session.execute(
+            text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
+        )
+    ).scalar_one()
+    assert ext_version is not None
+
+    await db_session.execute(
+        text("CREATE TEMP TABLE tmp_vec_test (id int, emb vector(384)) ON COMMIT DROP")
+    )
+    vec_a = "[" + ",".join("1.0" if i == 0 else "0.0" for i in range(384)) + "]"
+    vec_b = "[" + ",".join("1.0" if i == 1 else "0.0" for i in range(384)) + "]"
+    await db_session.execute(
+        text(
+            "INSERT INTO tmp_vec_test (id, emb) VALUES "
+            "(1, CAST(:vec_a AS vector)), (2, CAST(:vec_b AS vector))"
+        ),
+        {"vec_a": vec_a, "vec_b": vec_b},
+    )
+
+    rows = (
+        (
+            await db_session.execute(
+                text(
+                    "SELECT id, vector_dims(emb) AS dims, "
+                    "(1 - (emb <=> CAST(:q AS vector))) AS cosine_sim "
+                    "FROM tmp_vec_test ORDER BY emb <=> CAST(:q AS vector) ASC"
+                ),
+                {"q": vec_a},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    assert len(rows) == 2
+    assert rows[0]["id"] == 1
+    assert rows[0]["dims"] == 384
+    assert rows[0]["cosine_sim"] == pytest.approx(1.0)
+    assert rows[1]["id"] == 2
+    assert rows[1]["cosine_sim"] == pytest.approx(0.0)
 
 
 @pytest.mark.asyncio
