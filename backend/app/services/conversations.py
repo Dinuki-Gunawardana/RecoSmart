@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.graph import run_recommendation_agent
+from app.agent.llm import ConfiguredLLMProvider
 from app.rag.embeddings import EmbeddingProvider
 from app.repositories.conversation import ConversationRepository
 from app.schemas.assistant import (
@@ -27,11 +29,14 @@ async def run_conversational_recommendation(
     query: str,
     embedding_provider: EmbeddingProvider,
     chat_model: BaseChatModel | None = None,
+    providers: Sequence[ConfiguredLLMProvider] | None = None,
     conversation_id: uuid.UUID | None = None,
     request_id: str | None = None,
     top_k: int = 5,
     exclude_stale: bool = True,
     freshness_threshold_hours: int = 24,
+    max_history_messages: int = 8,
+    max_iterations: int = 8,
 ) -> AssistantRecommendResponse:
     """Load/create conversation state, run LangGraph, and persist turns atomically."""
     repo = ConversationRepository(session)
@@ -85,6 +90,7 @@ async def run_conversational_recommendation(
         query=query,
         embedding_provider=embedding_provider,
         chat_model=chat_model,
+        providers=providers,
         top_k=top_k,
         exclude_stale=exclude_stale,
         freshness_threshold_hours=freshness_threshold_hours,
@@ -92,6 +98,8 @@ async def run_conversational_recommendation(
         prior_messages=prior_messages,
         previous_constraints=previous_constraints,
         prior_recommended_ids=prior_recommended_ids,
+        max_history_messages=max_history_messages,
+        max_iterations=max_iterations,
     )
 
     recommended_ids = [

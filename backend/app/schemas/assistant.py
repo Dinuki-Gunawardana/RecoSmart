@@ -39,6 +39,8 @@ class AssistantRecommendResponse(BaseModel):
 
     conversation_id: str | None = None
     response_mode: Literal["llm_tool_calling", "deterministic_fallback"]
+    provider_used: str | None = None
+    failover_triggered: bool = False
     model_name: str | None = None
     needs_clarification: bool
     clarification_questions: list[str] = Field(default_factory=list)

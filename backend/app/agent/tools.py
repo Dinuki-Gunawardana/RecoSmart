@@ -28,6 +28,11 @@ def build_agent_tools(
     # Tracks the exact configuration IDs that passed search_verified_laptops in this run
     # so retrieve_product_knowledge can never bypass structured filtering.
     eligible_config_ids: list[str] | None = None
+    # Per-run cache prevents duplicate DB/RAG tool execution across provider failover.
+    tool_cache: dict[str, str] = {}
+
+    def _cache_key(tool_name: str, payload: dict[str, Any]) -> str:
+        return f"{tool_name}:{json.dumps(payload, sort_keys=True, default=str)}"
 
     @tool("search_verified_laptops")
     async def search_verified_laptops_tool(
@@ -47,6 +52,25 @@ def build_agent_tools(
         semantic similarity as proof of a hard constraint.
         """
         nonlocal eligible_config_ids
+        key = _cache_key(
+            "search_verified_laptops",
+            {
+                "max_budget_lkr": max_budget_lkr,
+                "min_ram_gb": min_ram_gb,
+                "min_storage_gb": min_storage_gb,
+                "cpu_brand": cpu_brand,
+                "gpu_type": gpu_type,
+                "manufacturer": manufacturer,
+                "in_stock_only": in_stock_only,
+                "exclude_stale": exclude_stale,
+                "limit": limit,
+            },
+        )
+        if key in tool_cache:
+            cached_items = json.loads(tool_cache[key])
+            eligible_config_ids = [it["configuration_id"] for it in cached_items]
+            return tool_cache[key]
+
         items = await svc_search_verified_laptops(
             session,
             max_budget_lkr=max_budget_lkr,
@@ -61,7 +85,9 @@ def build_agent_tools(
             limit=limit,
         )
         eligible_config_ids = [it.configuration_id for it in items]
-        return json.dumps([it.to_dict() for it in items])
+        result_str = json.dumps([it.to_dict() for it in items])
+        tool_cache[key] = result_str
+        return result_str
 
     @tool("get_laptop_details")
     async def get_laptop_details_tool(configuration_id: str) -> str:
@@ -71,22 +97,33 @@ def build_agent_tools(
         except ValueError:
             return json.dumps({"error": f"Invalid configuration_id '{configuration_id}'."})
 
+        key = _cache_key("get_laptop_details", {"configuration_id": str(cfg_uuid)})
+        if key in tool_cache:
+            return tool_cache[key]
+
         detail = await svc_get_laptop_details(
             session, cfg_uuid, freshness_threshold_hours=freshness_threshold_hours
         )
         if detail is None:
             return json.dumps({"error": f"Eligible configuration '{configuration_id}' not found."})
-        return json.dumps(detail.to_dict())
+        result_str = json.dumps(detail.to_dict())
+        tool_cache[key] = result_str
+        return result_str
 
     @tool("compare_laptops")
     async def compare_laptops_tool(configuration_ids: list[str]) -> str:
         """Compare 2 to 4 eligible laptop configurations side-by-side with trade-offs."""
+        key = _cache_key("compare_laptops", {"configuration_ids": configuration_ids})
+        if key in tool_cache:
+            return tool_cache[key]
         try:
             uuids = [uuid.UUID(cid) for cid in configuration_ids]
             comparison = await svc_compare_laptops(
                 session, uuids, freshness_threshold_hours=freshness_threshold_hours
             )
-            return json.dumps(comparison)
+            result_str = json.dumps(comparison)
+            tool_cache[key] = result_str
+            return result_str
         except (ValueError, LookupError) as exc:
             return json.dumps({"error": str(exc)})
 
@@ -129,6 +166,13 @@ def build_agent_tools(
         except ValueError:
             return json.dumps({"error": "Invalid configuration_id in configuration_ids."})
 
+        key = _cache_key(
+            "retrieve_product_knowledge",
+            {"query": query, "configuration_ids": target_ids, "top_k": top_k},
+        )
+        if key in tool_cache:
+            return tool_cache[key]
+
         retriever = RecoSmartVectorRetriever(
             session=session,
             embedding_provider=embedding_provider,
@@ -140,10 +184,25 @@ def build_agent_tools(
         except RetrievalError as exc:
             return json.dumps({"error": str(exc)})
 
+        # Compact metadata to reduce LLM token consumption while preserving provenance
         payload: list[dict[str, Any]] = [
-            {"content": doc.page_content, "metadata": doc.metadata} for doc in docs
+            {
+                "content": doc.page_content,
+                "metadata": {
+                    "configuration_id": doc.metadata.get("configuration_id"),
+                    "canonical_name": doc.metadata.get("canonical_name"),
+                    "verification_status": doc.metadata.get("verification_status"),
+                    "is_partial": doc.metadata.get("is_partial"),
+                    "source_title": doc.metadata.get("source_title"),
+                    "source_url": doc.metadata.get("source_url"),
+                    "cosine_distance": doc.metadata.get("cosine_distance"),
+                },
+            }
+            for doc in docs
         ]
-        return json.dumps(payload)
+        result_str = json.dumps(payload)
+        tool_cache[key] = result_str
+        return result_str
 
     return [
         search_verified_laptops_tool,

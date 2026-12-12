@@ -10,6 +10,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.llm import ConfiguredLLMProvider
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.rag.embeddings import EmbeddingProvider, SentenceTransformerEmbeddingProvider
@@ -43,6 +44,10 @@ def _get_embedding_provider(request: Request) -> EmbeddingProvider:
 
 def _get_chat_model(request: Request) -> BaseChatModel | None:
     return getattr(request.app.state, "chat_model", None)
+
+
+def _get_llm_providers(request: Request) -> list[ConfiguredLLMProvider] | None:
+    return getattr(request.app.state, "llm_providers", None)
 
 
 def _db_unavailable_response() -> JSONResponse:
@@ -79,11 +84,14 @@ async def recommend_laptops(
             query=payload.query,
             embedding_provider=embedding_provider,
             chat_model=chat_model,
+            providers=None if chat_model is not None else _get_llm_providers(request),
             conversation_id=payload.conversation_id,
             request_id=payload.request_id,
             top_k=payload.top_k,
             exclude_stale=payload.exclude_stale,
             freshness_threshold_hours=settings.KAPRUKA_FRESHNESS_THRESHOLD_HOURS,
+            max_history_messages=settings.LLM_MAX_HISTORY_MESSAGES,
+            max_iterations=settings.LLM_MAX_AGENT_ITERATIONS,
         )
         await db.commit()
         return response
@@ -176,11 +184,14 @@ async def send_conversation_message(
             query=payload.message,
             embedding_provider=embedding_provider,
             chat_model=chat_model,
+            providers=None if chat_model is not None else _get_llm_providers(request),
             conversation_id=conversation_id,
             request_id=payload.request_id,
             top_k=payload.top_k,
             exclude_stale=payload.exclude_stale,
             freshness_threshold_hours=settings.KAPRUKA_FRESHNESS_THRESHOLD_HOURS,
+            max_history_messages=settings.LLM_MAX_HISTORY_MESSAGES,
+            max_iterations=settings.LLM_MAX_AGENT_ITERATIONS,
         )
         await db.commit()
         return response

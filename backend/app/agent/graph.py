@@ -3,20 +3,30 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import BaseTool
 from langgraph.graph import END, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.extractor import merge_constraints
+from app.agent.llm import (
+    ConfiguredLLMProvider,
+    extract_retry_after_seconds,
+    is_transient_provider_error,
+)
 from app.agent.state import RecoSmartAgentState
 from app.agent.tools import build_agent_tools
 from app.rag.embeddings import EmbeddingProvider
 from app.schemas.assistant import AssistantRecommendResponse, ProductConstraints
+
+logger = logging.getLogger(__name__)
 
 _SYSTEM_PROMPT = (
     "You are RecoSmart, a factual laptop discovery assistant for Sri Lanka. "
@@ -217,12 +227,17 @@ def build_recommendation_graph(
     *,
     chat_model: BaseChatModel | None = None,
     freshness_threshold_hours: int = 24,
+    shared_tools: Sequence[BaseTool] | None = None,
 ):
     """Compile the LangGraph StateGraph for RecoSmart laptop discovery."""
-    tools = build_agent_tools(
-        session,
-        embedding_provider,
-        freshness_threshold_hours=freshness_threshold_hours,
+    tools = list(
+        shared_tools
+        if shared_tools is not None
+        else build_agent_tools(
+            session,
+            embedding_provider,
+            freshness_threshold_hours=freshness_threshold_hours,
+        )
     )
     tools_by_name = {t.name: t for t in tools}
     tool_node = ToolNode(tools)
@@ -503,6 +518,7 @@ async def run_recommendation_agent(
     query: str,
     embedding_provider: EmbeddingProvider,
     chat_model: BaseChatModel | None = None,
+    providers: Sequence[ConfiguredLLMProvider] | None = None,
     top_k: int = 5,
     exclude_stale: bool = True,
     freshness_threshold_hours: int = 24,
@@ -510,39 +526,114 @@ async def run_recommendation_agent(
     prior_messages: list[Any] | None = None,
     previous_constraints: ProductConstraints | None = None,
     prior_recommended_ids: list[str] | None = None,
+    max_history_messages: int = 8,
+    max_iterations: int = 8,
 ) -> AssistantRecommendResponse:
-    """Execute the compiled LangGraph recommendation workflow for a single query."""
-    app_graph = build_recommendation_graph(
+    """Execute LangGraph with safe multi-provider failover and deterministic fallback."""
+    shared_tools = build_agent_tools(
         session,
         embedding_provider,
-        chat_model=chat_model,
         freshness_threshold_hours=freshness_threshold_hours,
     )
-    initial_state: RecoSmartAgentState = {
-        "messages": list(prior_messages or []),
-        "conversation_id": conversation_id,
-        "user_query": query,
-        "top_k": top_k,
-        "exclude_stale": exclude_stale,
-        "previous_constraints": previous_constraints,
-        "prior_recommended_ids": list(prior_recommended_ids or []),
-        "resolved_reference_ids": [],
-        "reference_action": "none",
-        "constraints": ProductConstraints(exclude_stale=exclude_stale),
-        "needs_clarification": False,
-        "clarification_questions": [],
-        "candidate_configs": [],
-        "rag_evidence": [],
-        "comparison_result": None,
-        "tool_calls_made": [],
-        "response_mode": "llm_tool_calling" if chat_model is not None else "deterministic_fallback",
-        "model_name": None,
-        "final_response": None,
-        "error": None,
-    }
-    result = await app_graph.ainvoke(initial_state, config={"recursion_limit": 15})
+    trimmed_messages = (
+        list(prior_messages[-max_history_messages:])
+        if prior_messages and max_history_messages > 0
+        else []
+    )
+
+    candidate_chain: list[ConfiguredLLMProvider] = list(providers or [])
+    if not candidate_chain and chat_model is not None:
+        candidate_chain = [
+            ConfiguredLLMProvider(
+                provider="mock",  # type: ignore[arg-type]
+                model_name=str(
+                    getattr(chat_model, "model_name", None)
+                    or getattr(chat_model, "model", None)
+                    or type(chat_model).__name__
+                ),
+                chat_model=chat_model,
+            )
+        ]
+
+    def _make_state(active_model: BaseChatModel | None) -> RecoSmartAgentState:
+        return {
+            "messages": list(trimmed_messages),
+            "conversation_id": conversation_id,
+            "user_query": query,
+            "top_k": top_k,
+            "exclude_stale": exclude_stale,
+            "previous_constraints": previous_constraints,
+            "prior_recommended_ids": list(prior_recommended_ids or []),
+            "resolved_reference_ids": [],
+            "reference_action": "none",
+            "constraints": ProductConstraints(exclude_stale=exclude_stale),
+            "needs_clarification": False,
+            "clarification_questions": [],
+            "candidate_configs": [],
+            "rag_evidence": [],
+            "comparison_result": None,
+            "tool_calls_made": [],
+            "response_mode": (
+                "llm_tool_calling" if active_model is not None else "deterministic_fallback"
+            ),
+            "model_name": None,
+            "final_response": None,
+            "error": None,
+        }
+
+    failover_triggered = False
+    for provider_entry in candidate_chain:
+        app_graph = build_recommendation_graph(
+            session,
+            embedding_provider,
+            chat_model=provider_entry.chat_model,
+            freshness_threshold_hours=freshness_threshold_hours,
+            shared_tools=shared_tools,
+        )
+        try:
+            result = await app_graph.ainvoke(
+                _make_state(provider_entry.chat_model),
+                config={"recursion_limit": max_iterations},
+            )
+            final = result.get("final_response")
+            if final is None:
+                raise RuntimeError("Recommendation graph completed without producing final_response.")
+            final.conversation_id = conversation_id
+            final.provider_used = (
+                "deterministic_fallback"
+                if final.needs_clarification
+                else provider_entry.provider
+            )
+            final.failover_triggered = failover_triggered
+            return final
+        except Exception as exc:
+            if not is_transient_provider_error(exc):
+                raise
+            failover_triggered = True
+            retry_after = extract_retry_after_seconds(exc)
+            logger.warning(
+                "LLM provider '%s' failed transiently (%s, retry_after=%s); failing over.",
+                provider_entry.provider,
+                type(exc).__name__,
+                retry_after,
+            )
+
+    # Fallback: deterministic grounded workflow (no external LLM calls)
+    fallback_graph = build_recommendation_graph(
+        session,
+        embedding_provider,
+        chat_model=None,
+        freshness_threshold_hours=freshness_threshold_hours,
+        shared_tools=shared_tools,
+    )
+    result = await fallback_graph.ainvoke(
+        _make_state(None),
+        config={"recursion_limit": max_iterations},
+    )
     final = result.get("final_response")
     if final is None:
         raise RuntimeError("Recommendation graph completed without producing final_response.")
     final.conversation_id = conversation_id
+    final.provider_used = "deterministic_fallback"
+    final.failover_triggered = failover_triggered
     return final

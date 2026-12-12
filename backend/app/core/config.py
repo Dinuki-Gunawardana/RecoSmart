@@ -45,6 +45,18 @@ class Settings(BaseSettings):
     KAPRUKA_FRESHNESS_THRESHOLD_HOURS: int = Field(default=24, ge=1, le=720)
     KAPRUKA_DETAIL_CACHE_TTL_SECONDS: int = Field(default=1800, ge=0, le=3600)
 
+    # Free-Tier Multi-Provider LLM Integration (Defaults to deterministic fallback)
+    LLM_PRIMARY_PROVIDER: Literal["none", "gemini", "groq"] = "none"
+    LLM_SECONDARY_PROVIDER: Literal["none", "gemini", "groq"] = "none"
+    LLM_GEMINI_MODEL: str = Field(default="gemini-2.5-flash-lite", min_length=1)
+    LLM_GROQ_MODEL: str = Field(default="openai/gpt-oss-20b", min_length=1)
+    LLM_TIMEOUT_SECONDS: float = Field(default=30.0, ge=5.0, le=120.0)
+    LLM_MAX_OUTPUT_TOKENS: int = Field(default=600, ge=128, le=4096)
+    LLM_MAX_HISTORY_MESSAGES: int = Field(default=8, ge=0, le=40)
+    LLM_MAX_AGENT_ITERATIONS: int = Field(default=8, ge=2, le=20)
+    GEMINI_API_KEY: SecretStr | None = None
+    GROQ_API_KEY: SecretStr | None = None
+
     @field_validator("KAPRUKA_MCP_ENDPOINT")
     @classmethod
     def validate_mcp_endpoint(cls, value: str) -> str:
