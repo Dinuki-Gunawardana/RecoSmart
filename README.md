@@ -1,108 +1,149 @@
 # RecoSmart — Agentic AI-Powered Product Discovery and Decision Assistant
 
-> **Project Status:** Initial Repository Setup / Under Development  
-> *Note: This project is currently in its initial setup phase. All application features, backend services, frontend interfaces, and data pipelines described below are **planned** and have not yet been implemented.*
+**RecoSmart** is an agentic AI-powered conversational product discovery and decision assistant for laptops and related computer hardware, targeting **Sri Lanka**. It combines strict SQL hardware filtering, official manufacturer specification provenance, PostgreSQL `pgvector` Retrieval-Augmented Generation (RAG), read-only Kapruka MCP retailer listings, and a React + Vite + TypeScript conversational frontend.
 
 ---
 
-## 1. Project Overview
+## 1. Technology Stack
 
-**RecoSmart** is an agentic AI-powered conversational product discovery and decision assistant designed to help users find, compare, and evaluate laptops and related computer hardware based on their specific needs, preferences, and budget.
-
-The initial target market for RecoSmart is **Sri Lanka**, addressing the practical challenges local buyers face when navigating fragmented hardware listings, varying retailer availability, and complex technical specifications.
-
----
-
-## 2. Problem Statement
-
-Buying a laptop or computer hardware in Sri Lanka often involves sifting through scattered retailer catalogs, inconsistent specification sheets, and rapidly changing local pricing and stock availability. General-purpose chatbots frequently hallucinate specifications, lack up-to-date local pricing, and cannot reliably filter structured hardware constraints or explain real-world trade-offs between competing models.
-
-Users need a trustworthy, grounded assistant that combines structured product filtering with semantic understanding, transparent reasoning, and verifiable data provenance.
-
----
-
-## 3. Objectives
-
-- **Conversational Discovery:** Enable users to express hardware requirements in natural language (e.g., university coursework, software development, video editing, gaming, battery life, portability, and LKR budget).
-- **Grounded & Reliable Recommendations:** Eliminate fabricated specifications, prices, and availability by grounding all responses in verified catalog records and retrieved documentation.
-- **Explainable Decision Support:** Present clear comparisons and explicit trade-offs (e.g., CPU/GPU performance vs. battery life, RAM upgradability, display quality, and price-to-performance).
-- **Provenance & Freshness Transparency:** Track and surface where product data came from and when it was last updated.
-- **Modular, Local-First Architecture:** Build a clean, maintainable academic and portfolio-quality system using free and locally runnable tools wherever possible.
-
----
-
-## 4. Planned Features
-
-The following capabilities are planned for development:
-
-- **Agentic Conversational Workflow:** Multi-step reasoning, requirement clarification, and tool orchestration powered by LangGraph and an LLM with tool-calling capabilities.
-- **Hybrid Retrieval (Structured + Semantic):**
-  - Structured SQL filtering (budget, brand, CPU, RAM, storage, GPU, display, availability).
-  - Semantic vector search via Retrieval-Augmented Generation (RAG) using `pgvector` and local Sentence Transformers embeddings.
-- **Side-by-Side Product Comparison:** Structured comparison of candidate laptops highlighting strengths, limitations, and trade-offs tailored to the user's use case.
-- **Explainable Recommendations:** Clear rationale linking user constraints to hardware specifications.
-- **Data Provenance & Freshness Tracking:** Metadata tracking source type, retailer/manufacturer attribution, and last-verified timestamps on product records.
-
----
-
-## 5. Planned Technology Stack
-
-| Layer | Planned Technologies |
+| Layer | Technologies |
 | :--- | :--- |
-| **Backend & API** | Python, FastAPI |
-| **AI & Agent Orchestration** | LangChain, LangGraph, LLM with tool-calling |
-| **Embeddings & RAG** | Sentence Transformers (local embeddings), PostgreSQL + `pgvector` |
-| **Database** | PostgreSQL |
-| **Frontend** | React, Vite, TypeScript |
+| **Frontend** | React 19, Vite 6, TypeScript 5, Vitest, React Testing Library |
+| **Backend & API** | Python 3.11, FastAPI, Pydantic v2, Uvicorn |
+| **AI & Agent Orchestration** | LangChain, LangGraph (`StateGraph`, tool calling, deterministic fallback), Groq / Gemini free-tier providers |
+| **Embeddings & RAG** | Sentence Transformers (`sentence-transformers/all-MiniLM-L6-v2`, 384-dim local embeddings), PostgreSQL + `pgvector` |
+| **Database & Migrations** | PostgreSQL 16, SQLAlchemy 2.x (async / `asyncpg`), Alembic |
+| **Retailer Integration** | Authorised read-only Kapruka MCP (`https://mcp.kapruka.com/mcp`) |
+| **Backend Testing** | pytest, pytest-asyncio, httpx |
 
 ---
 
-## 6. High-Level Architecture Overview (Planned)
+## 2. Architecture Overview
 
-1. **Frontend (React + Vite + TypeScript):** Chat interface, structured filter controls, product comparison views, and provenance/freshness indicators.
-2. **Backend API (FastAPI):** REST/streaming endpoints handling user sessions, validation, and orchestration requests.
-3. **Agent Layer (LangGraph + LangChain):** Stateful agent graph that interprets user intent, asks clarifying questions when needed, invokes structured query tools and RAG retrieval tools, and synthesizes explainable comparisons.
-4. **Data & Vector Layer (PostgreSQL + `pgvector`):** Stores normalized hardware catalog records, pricing/availability snapshots with provenance metadata, and Sentence Transformers vector embeddings for semantic search.
-5. **Ingestion & Normalization Pipeline:** Validates and ingests approved product feeds and manufacturer documentation into PostgreSQL while preserving source attribution and timestamps.
+### Backend Architecture (`backend/`)
+- **API Layer (`app/api/v1/`):** FastAPI routers for health (`/api/v1/health`), offers (`/api/v1/offers`), admin Kapruka sync (`/api/v1/admin`), and conversational assistant endpoints (`/api/v1/assistant/recommend`, `/api/v1/assistant/conversations*`).
+- **Agent Layer (`app/agent/`):** LangGraph `StateGraph` (`graph.py`) with deterministic requirement extraction/merging (`extractor.py`), read-only catalogue/comparison/RAG tools (`tools.py`), multi-provider factory & transient failover (`llm.py`), claim validation against tool facts, and deterministic grounded fallback.
+- **RAG Layer (`app/rag/`):** Local Sentence Transformers embedding provider (`embeddings.py`), provenance-grounded ingestion (`ingestion.py`), and `RecoSmartVectorRetriever` (`retriever.py`) scoped to SQL-eligible configuration IDs.
+- **Services & Repositories (`app/services/`, `app/repositories/`):** Provenance masking (`provenance.py`), strict SQL product filtering & comparison (`products.py`), conversation persistence with `request_id` idempotency (`conversations.py`), and Kapruka MCP sync (`kapruka_sync.py`).
+- **Database (`app/models/`, `app/db/`):** 11+ PostgreSQL tables including `manufacturers`, `product_families`, `product_configurations`, `product_specifications`, `manufacturer_source_documents`, `specification_provenance`, `retailer_listings`, `price_observations`, `product_knowledge_documents`, `conversations`, and `conversation_turns`.
 
----
-
-## 7. Data-Source Approach
-
-RecoSmart is committed to ethical, accurate, and compliant data acquisition. Product data will **only** be sourced through approved channels:
-
-- **Official APIs** provided by retailers or hardware platforms.
-- **Authorised retailer-provided feeds or CSV files.**
-- **Retailer dashboards or merchant portals** where access is permitted.
-- **Human-reviewed official manufacturer documentation** for verified hardware specifications.
-
-Unauthorized web scraping of retailer websites or bypassing access restrictions is strictly out of scope. Every product record will maintain source provenance and freshness metadata so users know how current the information is.
-
----
-
-## 8. Planned Development Roadmap
-
-1. **Phase 1 — Repository & Project Foundation** *(Current Phase)*
-   - Initialize Git repository and remote connection.
-   - Establish `.gitignore`, `README.md`, and `AGENTS.md` project guidelines.
-2. **Phase 2 — Database Schema & Provenance Model**
-   - Design PostgreSQL + `pgvector` schema for products, specifications, retailer listings, and provenance/freshness tracking.
-3. **Phase 3 — Data Ingestion & Local Embeddings**
-   - Build validation and ingestion pipelines for approved feeds/CSV data and generate local embeddings with Sentence Transformers.
-4. **Phase 4 — Backend API & Agentic RAG Pipeline**
-   - Implement FastAPI service, structured filtering tools, vector retrieval tools, and LangGraph conversational agent.
-5. **Phase 5 — Frontend Interface**
-   - Build the React + Vite + TypeScript conversational UI, comparison views, and provenance badges.
-6. **Phase 6 — Testing, Evaluation & Refinement**
-   - Expand automated unit/integration tests and evaluate recommendation quality, grounding, and explainability.
+### Frontend Architecture (`frontend/`)
+- **API Client & Types (`src/api/client.ts`, `src/types/assistant.ts`):** Typed Fetch API wrapper matching FastAPI schemas, supporting `request_id` idempotency, network/HTTP error handling, and `/api` Vite dev proxy.
+- **State Hook (`src/hooks/useRecoSmartChat.ts`):** Manages conversation lifecycle, active constraints, loading/error states, duplicate-submit prevention, and comparison selection.
+- **UI Components (`src/components/`):**
+  - `ConversationSidebar.tsx`: Health status pill, conversation list, new chat, mobile drawer.
+  - `ChatWorkspace.tsx`: Conversational thread, clarification prompts, active constraint chips, response-mode/provider badges, Enter-to-send composer.
+  - `RecommendationCards.tsx`: Provenance-masked hardware cards, Kapruka offer/availability badges, clickable manufacturer source citations, and comparison selection.
+  - `ComparisonTable.tsx`: Responsive side-by-side comparison table for 2–4 configurations.
+  - `RagCitationsPanel.tsx`: Displays retrieved RAG evidence and external source links (or honest empty state).
+  - `DeleteConfirmDialog.tsx`: Accessible native `<dialog>` confirmation before deleting conversations.
 
 ---
 
-## 9. Current Repository Status
+## 3. Project Directory Structure
 
-- [x] Local Git repository initialized (`main` branch)
-- [x] GitHub remote (`origin`) configured
-- [x] `.gitignore` created
-- [x] Initial `README.md` created
-- [x] Persistent agent instructions (`AGENTS.md`) created
-- [ ] Backend, frontend, database, and AI agent implementation (not yet started)
+```text
+RecoSmart/
+├── AGENTS.md
+├── README.md
+├── .gitignore
+├── backend/
+│   ├── .env.example
+│   ├── alembic.ini
+│   ├── pyproject.toml
+│   ├── requirements-lock.txt
+│   ├── app/
+│   │   ├── agent/
+│   │   ├── api/v1/
+│   │   ├── core/
+│   │   ├── db/
+│   │   ├── integrations/kapruka_mcp/
+│   │   ├── models/
+│   │   ├── rag/
+│   │   ├── repositories/
+│   │   ├── schemas/
+│   │   └── services/
+│   └── tests/
+│       ├── db/
+│       ├── integration/
+│       └── unit/
+├── docs/
+│   ├── backend_architecture.md
+│   ├── data_sources.md
+│   ├── local_storage.md
+│   └── manufacturer_sources.md
+└── frontend/
+    ├── .env.example
+    ├── index.html
+    ├── package.json
+    ├── tsconfig.json
+    ├── vite.config.ts
+    └── src/
+        ├── api/
+        ├── components/
+        ├── hooks/
+        ├── styles/
+        ├── test/
+        ├── types/
+        └── utils/
+```
+
+---
+
+## 4. Prerequisites & Local Setup
+
+### Prerequisites
+- Python 3.11+
+- PostgreSQL 16+ with `pgvector` extension enabled (`recosmart` and `recosmart_test` databases)
+- Node.js 20+ and npm
+
+### Backend Setup
+1. Create and activate the virtual environment under `backend/.venv`, then install dependencies from `backend/pyproject.toml`.
+2. Copy `backend/.env.example` to `backend/.env` and configure PostgreSQL credentials (never commit `.env` or API keys).
+   - Leave `LLM_PRIMARY_PROVIDER="none"` and `LLM_SECONDARY_PROVIDER="none"` for zero-quota deterministic grounded mode, or configure free-tier `groq` / `gemini` keys locally.
+3. Apply migrations and start FastAPI:
+   ```powershell
+   cd backend
+   .\.venv\Scripts\alembic.exe upgrade head
+   .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+   ```
+
+### Frontend Setup
+1. Copy `frontend/.env.example` to `frontend/.env` if you need to override `VITE_API_BASE_URL` (leave empty in local development to use the Vite `/api` proxy to `http://127.0.0.1:8000`).
+2. Install dependencies and start the Vite dev server:
+   ```powershell
+   cd frontend
+   npm install
+   npm run dev
+   ```
+3. Open `http://localhost:5173`.
+
+---
+
+## 5. Running Tests & Builds
+
+### Backend (`backend/`)
+```powershell
+.\.venv\Scripts\pytest.exe -q
+```
+
+### Frontend (`frontend/`)
+```powershell
+npm run typecheck
+npm test
+npm run build
+```
+
+---
+
+## 6. Data-Source Policy, Limitations & Outstanding Stage 6 Issues
+
+RecoSmart uses **only** official manufacturer documentation (Lenovo PSREF, HP QuickSpecs/Support, Acer Official Support) and the authorised read-only Kapruka MCP server. No website scraping or paid services are used.
+
+### Known Outstanding Issues (Stage 6)
+1. Live Groq-generated responses and tool calling have not been successfully verified (the single live smoke test triggered `failover_triggered=true` into `deterministic_fallback`).
+2. The exact exception behind the previous Groq fallback was not captured in persisted server logs.
+3. Current Kapruka MCP laptop listings do not match the 10 curated laptop configurations in `recosmart`.
+4. Two older Kapruka accessory listings remained stale (>24 hours) at the last inspection.
+5. Kapruka listings still require manual `candidate_review` matching before linking to curated SKUs.
+6. RAG `use_case_notes` and `tradeoff_notes` documents are not populated (only official `spec_summary` documents are ingested).
