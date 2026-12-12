@@ -11,7 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.graph import run_recommendation_agent
 from app.rag.embeddings import EmbeddingProvider
 from app.repositories.conversation import ConversationRepository
-from app.schemas.assistant import AssistantRecommendResponse, ProductConstraints
+from app.schemas.assistant import (
+    AssistantRecommendResponse,
+    ConversationDetailResponse,
+    ConversationListResponse,
+    ConversationSummaryResponse,
+    ConversationTurnResponse,
+    ProductConstraints,
+)
 
 
 async def run_conversational_recommendation(
@@ -30,7 +37,7 @@ async def run_conversational_recommendation(
     repo = ConversationRepository(session)
 
     if conversation_id is not None:
-        conv = await repo.get_conversation(conversation_id)
+        conv = await repo.get_conversation(conversation_id, for_update=True)
         if request_id is not None:
             existing_user, existing_assistant = await repo.find_turns_by_request_id(
                 conv.id, request_id
@@ -104,3 +111,85 @@ async def run_conversational_recommendation(
         pending_clarification=response.needs_clarification,
     )
     return response
+
+
+async def create_conversation_record(
+    session: AsyncSession,
+) -> ConversationSummaryResponse:
+    """Create a new empty conversation and return its summary metadata."""
+    repo = ConversationRepository(session)
+    conv = await repo.create_conversation()
+    return ConversationSummaryResponse(
+        id=conv.id,
+        pending_clarification=conv.pending_clarification,
+        turn_count=0,
+        created_at=conv.created_at,
+        updated_at=conv.updated_at,
+    )
+
+
+async def get_conversation_detail(
+    session: AsyncSession,
+    conversation_id: uuid.UUID,
+) -> ConversationDetailResponse:
+    """Retrieve conversation metadata and turns in chronological order."""
+    repo = ConversationRepository(session)
+    conv = await repo.get_conversation(conversation_id)
+    turns = [
+        ConversationTurnResponse(
+            id=t.id,
+            turn_index=t.turn_index,
+            role=t.role,  # type: ignore[arg-type]
+            content=t.content,
+            response_mode=t.response_mode,
+            constraints=dict(t.constraints_json or {}),
+            recommended_config_ids=list(t.recommended_config_ids_json or []),
+            created_at=t.created_at,
+        )
+        for t in sorted(conv.turns, key=lambda item: item.turn_index)
+    ]
+    return ConversationDetailResponse(
+        id=conv.id,
+        active_constraints=dict(conv.active_constraints_json or {}),
+        last_recommended_config_ids=list(conv.last_recommended_config_ids_json or []),
+        pending_clarification=conv.pending_clarification,
+        created_at=conv.created_at,
+        updated_at=conv.updated_at,
+        turns=turns,
+    )
+
+
+async def list_conversation_summaries(
+    session: AsyncSession,
+    *,
+    limit: int = 20,
+    offset: int = 0,
+) -> ConversationListResponse:
+    """List local conversations in reverse chronological order with pagination."""
+    repo = ConversationRepository(session)
+    rows, total = await repo.list_conversations(limit=limit, offset=offset)
+    items = [
+        ConversationSummaryResponse(
+            id=conv.id,
+            pending_clarification=conv.pending_clarification,
+            turn_count=turn_count,
+            created_at=conv.created_at,
+            updated_at=conv.updated_at,
+        )
+        for conv, turn_count in rows
+    ]
+    return ConversationListResponse(
+        items=items,
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+async def delete_conversation_record(
+    session: AsyncSession,
+    conversation_id: uuid.UUID,
+) -> None:
+    """Delete a conversation and cascade-delete its turns."""
+    repo = ConversationRepository(session)
+    await repo.delete_conversation(conversation_id)

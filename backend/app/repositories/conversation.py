@@ -34,19 +34,63 @@ class ConversationRepository:
         await self.session.flush()
         return conv
 
-    async def get_conversation(self, conversation_id: uuid.UUID) -> Conversation:
+    async def get_conversation(
+        self,
+        conversation_id: uuid.UUID,
+        *,
+        for_update: bool = False,
+    ) -> Conversation:
         """Load one conversation and its ordered turns, or raise ConversationNotFoundError."""
         stmt = (
             select(Conversation)
             .options(selectinload(Conversation.turns))
             .where(Conversation.id == conversation_id)
         )
+        if for_update:
+            stmt = stmt.with_for_update()
         conv = (await self.session.execute(stmt)).scalar_one_or_none()
         if conv is None:
             raise ConversationNotFoundError(
                 f"Conversation '{conversation_id}' was not found."
             )
         return conv
+
+    async def list_conversations(
+        self,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[tuple[Conversation, int]], int]:
+        """List conversations in reverse chronological order with turn counts."""
+        total = int(
+            (
+                await self.session.execute(
+                    select(func.count()).select_from(Conversation)
+                )
+            ).scalar_one()
+        )
+        stmt = (
+            select(
+                Conversation,
+                func.count(ConversationTurn.id).label("turn_count"),
+            )
+            .outerjoin(
+                ConversationTurn,
+                ConversationTurn.conversation_id == Conversation.id,
+            )
+            .group_by(Conversation.id)
+            .order_by(Conversation.updated_at.desc(), Conversation.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        rows = (await self.session.execute(stmt)).all()
+        return [(row[0], int(row[1])) for row in rows], total
+
+    async def delete_conversation(self, conversation_id: uuid.UUID) -> None:
+        """Delete one conversation and cascade-delete its turns."""
+        conv = await self.get_conversation(conversation_id, for_update=True)
+        await self.session.delete(conv)
+        await self.session.flush()
 
     async def find_turns_by_request_id(
         self,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -47,3 +48,56 @@ class AssistantRecommendResponse(BaseModel):
     comparison: dict[str, Any] | None = None
     rag_citations: list[dict[str, Any]] = Field(default_factory=list)
     tool_calls_made: list[str] = Field(default_factory=list)
+
+
+class ConversationMessageRequest(BaseModel):
+    """Request payload for POST /api/v1/assistant/conversations/{conversation_id}/messages."""
+
+    message: str = Field(..., min_length=1, max_length=2000)
+    request_id: str | None = Field(default=None, min_length=1, max_length=64)
+    top_k: int = Field(default=5, ge=1, le=10)
+    exclude_stale: bool = True
+
+
+class ConversationSummaryResponse(BaseModel):
+    """Lightweight metadata for a conversation (excludes message contents)."""
+
+    id: uuid.UUID
+    pending_clarification: bool
+    turn_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class ConversationListResponse(BaseModel):
+    """Paginated list of local conversations in reverse chronological order."""
+
+    items: list[ConversationSummaryResponse]
+    total: int
+    limit: int
+    offset: int
+
+
+class ConversationTurnResponse(BaseModel):
+    """Single persisted user or assistant turn in a conversation."""
+
+    id: uuid.UUID
+    turn_index: int
+    role: Literal["user", "assistant"]
+    content: str
+    response_mode: str | None = None
+    constraints: dict[str, Any] = Field(default_factory=dict)
+    recommended_config_ids: list[str] = Field(default_factory=list)
+    created_at: datetime
+
+
+class ConversationDetailResponse(BaseModel):
+    """Full conversation metadata and ordered chronological turns."""
+
+    id: uuid.UUID
+    active_constraints: dict[str, Any] = Field(default_factory=dict)
+    last_recommended_config_ids: list[str] = Field(default_factory=list)
+    pending_clarification: bool
+    created_at: datetime
+    updated_at: datetime
+    turns: list[ConversationTurnResponse] = Field(default_factory=list)
