@@ -14,9 +14,14 @@ class RecoSmartAgentState(TypedDict):
     """Mutable graph state passed across LangGraph nodes."""
 
     messages: Annotated[list[AnyMessage], add_messages]
+    conversation_id: str | None
     user_query: str
     top_k: int
     exclude_stale: bool
+    previous_constraints: ProductConstraints | None
+    prior_recommended_ids: list[str]
+    resolved_reference_ids: list[str]
+    reference_action: Literal["none", "inspect_or_compare", "alternatives"]
     constraints: ProductConstraints
     needs_clarification: bool
     clarification_questions: list[str]

@@ -84,6 +84,8 @@ async def test_schema_tables_indexes_and_trigger_exist(db_session: AsyncSession)
         "sync_logs",
         "admin_audit_logs",
         "product_knowledge_documents",
+        "conversations",
+        "conversation_turns",
     }
 
     indexes = set(

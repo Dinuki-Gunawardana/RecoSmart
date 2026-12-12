@@ -123,7 +123,11 @@ async def db_session() -> AsyncIterator[AsyncSession]:
     try:
         async with engine.connect() as conn:
             trans = await conn.begin()
-            session = AsyncSession(bind=conn, expire_on_commit=False)
+            session = AsyncSession(
+                bind=conn,
+                expire_on_commit=False,
+                join_transaction_mode="create_savepoint",
+            )
             try:
                 yield session
             finally:
@@ -447,6 +451,18 @@ async def test_assistant_recommend_fastapi_endpoint(
         class _BrokenSession:
             async def execute(self, *args: Any, **kwargs: Any) -> Any:
                 raise OperationalError("SELECT 1", {}, Exception("connection refused"))
+
+            def add(self, *args: Any, **kwargs: Any) -> None:
+                pass
+
+            async def flush(self) -> None:
+                pass
+
+            async def rollback(self) -> None:
+                pass
+
+            async def commit(self) -> None:
+                pass
 
         async def override_broken_db() -> AsyncIterator[Any]:
             yield _BrokenSession()

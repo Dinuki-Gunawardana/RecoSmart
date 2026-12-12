@@ -7,12 +7,15 @@ from app.models.catalog import (
     ProductFamily,
     ProductSpecification,
 )
+from app.models.conversation import Conversation, ConversationTurn
 from app.models.knowledge import ProductKnowledgeDocument
 from app.models.provenance import ManufacturerSourceDocument, SpecificationProvenance
 from app.models.retailer import PriceObservation, RetailerListing, SyncLog
 
 __all__ = [
     "AdminAuditLog",
+    "Conversation",
+    "ConversationTurn",
     "Manufacturer",
     "ManufacturerSourceDocument",
     "PriceObservation",

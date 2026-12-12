@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from app.agent.extractor import extract_constraints
+from app.agent.extractor import (
+    extract_constraints,
+    merge_constraints,
+    resolve_product_references,
+)
 from app.agent.graph import _format_fallback_answer, _validate_and_render_llm_answer
 from app.schemas.assistant import ProductConstraints
 
@@ -75,3 +79,39 @@ def test_validate_and_render_llm_answer_rejects_unsupported_claims() -> None:
         "The ASUS TUF Gaming F15 offers 16GB RAM at LKR 320,000 and is in stock."
     )
     assert _validate_and_render_llm_answer(good_llm_text, c, recs, None, []) == good_llm_text
+
+
+def test_merge_constraints_preserves_and_updates_selectively() -> None:
+    first, _, _ = extract_constraints("Show me Lenovo laptops with 16GB RAM under LKR 250,000")
+    # Update only budget
+    res_budget = merge_constraints(first, "Increase my budget to LKR 280,000")
+    assert res_budget.needs_clarification is False
+    assert res_budget.constraints.max_budget_lkr == 280000.0
+    assert res_budget.constraints.min_ram_gb == 16
+    assert res_budget.constraints.manufacturer == "Lenovo"
+
+    # Explicit removal of brand preserves budget and RAM
+    res_unbrand = merge_constraints(res_budget.constraints, "Any brand is fine")
+    assert res_unbrand.constraints.manufacturer is None
+    assert res_unbrand.constraints.max_budget_lkr == 280000.0
+    assert res_unbrand.constraints.min_ram_gb == 16
+
+
+def test_resolve_product_references_handles_ordinals_and_comparisons() -> None:
+    prior = ["id-1", "id-2", "id-3"]
+    assert resolve_product_references("Compare the first two", prior) == (
+        ["id-1", "id-2"],
+        "inspect_or_compare",
+    )
+    assert resolve_product_references("Tell me about the second laptop", prior) == (
+        ["id-2"],
+        "inspect_or_compare",
+    )
+    assert resolve_product_references("Which one has better RAM?", prior) == (
+        ["id-1", "id-2", "id-3"],
+        "inspect_or_compare",
+    )
+    assert resolve_product_references("Show me alternatives", prior) == (
+        ["id-1", "id-2", "id-3"],
+        "alternatives",
+    )

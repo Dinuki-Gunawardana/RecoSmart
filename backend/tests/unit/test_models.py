@@ -27,6 +27,8 @@ def test_all_eleven_tables_registered_in_metadata() -> None:
         "sync_logs",
         "admin_audit_logs",
         "product_knowledge_documents",
+        "conversations",
+        "conversation_turns",
     }
     assert set(Base.metadata.tables.keys()) == expected_tables
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -26,6 +27,8 @@ class AssistantRecommendRequest(BaseModel):
     """Request payload for POST /api/v1/assistant/recommend."""
 
     query: str = Field(..., min_length=1, max_length=2000)
+    conversation_id: uuid.UUID | None = None
+    request_id: str | None = Field(default=None, min_length=1, max_length=64)
     top_k: int = Field(default=5, ge=1, le=10)
     exclude_stale: bool = True
 
@@ -33,6 +36,7 @@ class AssistantRecommendRequest(BaseModel):
 class AssistantRecommendResponse(BaseModel):
     """Structured response from RecoSmart's LangGraph recommendation agent."""
 
+    conversation_id: str | None = None
     response_mode: Literal["llm_tool_calling", "deterministic_fallback"]
     model_name: str | None = None
     needs_clarification: bool

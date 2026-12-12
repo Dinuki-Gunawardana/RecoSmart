@@ -12,7 +12,7 @@ from langgraph.graph import END, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.extractor import extract_constraints
+from app.agent.extractor import merge_constraints
 from app.agent.state import RecoSmartAgentState
 from app.agent.tools import build_agent_tools
 from app.rag.embeddings import EmbeddingProvider
@@ -235,24 +235,34 @@ def build_recommendation_graph(
     )
 
     async def extract_requirements_node(state: RecoSmartAgentState) -> dict[str, Any]:
-        constraints, needs_clarification, questions = extract_constraints(
+        resolution = merge_constraints(
+            state["previous_constraints"],
             state["user_query"],
+            prior_recommended_ids=state["prior_recommended_ids"],
             exclude_stale=state["exclude_stale"],
         )
         updates: dict[str, Any] = {
-            "constraints": constraints,
-            "needs_clarification": needs_clarification,
-            "clarification_questions": questions,
+            "constraints": resolution.constraints,
+            "needs_clarification": resolution.needs_clarification,
+            "clarification_questions": resolution.clarification_questions,
+            "resolved_reference_ids": resolution.resolved_reference_ids,
+            "reference_action": resolution.reference_action,
             "response_mode": "llm_tool_calling" if bound_llm is not None else "deterministic_fallback",
             "model_name": resolved_model_name,
         }
-        if not needs_clarification and bound_llm is not None:
+        if not resolution.needs_clarification and bound_llm is not None:
+            ref_note = (
+                f"\nResolved product references: {resolution.resolved_reference_ids} ({resolution.reference_action})"
+                if resolution.resolved_reference_ids
+                else ""
+            )
             updates["messages"] = [
                 SystemMessage(content=_SYSTEM_PROMPT),
                 HumanMessage(
                     content=(
                         f"User request: {state['user_query']}\n"
-                        f"Extracted constraints: {constraints.model_dump_json()}"
+                        f"Merged constraints: {resolution.constraints.model_dump_json()}"
+                        f"{ref_note}"
                     )
                 ),
             ]
@@ -316,6 +326,22 @@ def build_recommendation_graph(
         }
 
     async def filter_catalogue_node(state: RecoSmartAgentState) -> dict[str, Any]:
+        calls = list(state["tool_calls_made"])
+        ref_ids = state["resolved_reference_ids"]
+        ref_action = state["reference_action"]
+
+        if ref_action == "inspect_or_compare" and ref_ids:
+            candidates: list[dict[str, Any]] = []
+            for cid in ref_ids:
+                raw_detail = await tools_by_name["get_laptop_details"].ainvoke(
+                    {"configuration_id": cid}
+                )
+                calls.append("get_laptop_details")
+                parsed = json.loads(raw_detail) if isinstance(raw_detail, str) else {}
+                if isinstance(parsed, dict) and "error" not in parsed:
+                    candidates.append(parsed)
+            return {"candidate_configs": candidates, "tool_calls_made": calls}
+
         c = state["constraints"]
         raw = await tools_by_name["search_verified_laptops"].ainvoke(
             {
@@ -331,10 +357,18 @@ def build_recommendation_graph(
             }
         )
         candidates = json.loads(raw) if isinstance(raw, str) else []
-        calls = [*state["tool_calls_made"], "search_verified_laptops"]
+        if ref_action == "alternatives" and ref_ids:
+            excluded = set(ref_ids)
+            candidates = [
+                cand for cand in candidates if cand.get("configuration_id") not in excluded
+            ]
+        calls.append("search_verified_laptops")
         return {"candidate_configs": candidates, "tool_calls_made": calls}
 
     async def retrieve_rag_context_node(state: RecoSmartAgentState) -> dict[str, Any]:
+        if state["reference_action"] == "inspect_or_compare" and state["resolved_reference_ids"]:
+            # Skip RAG tool when inspecting/comparing already-resolved references directly
+            return {"rag_evidence": []}
         cfg_ids = [c["configuration_id"] for c in state["candidate_configs"]]
         raw = await tools_by_name["retrieve_product_knowledge"].ainvoke(
             {
@@ -472,6 +506,10 @@ async def run_recommendation_agent(
     top_k: int = 5,
     exclude_stale: bool = True,
     freshness_threshold_hours: int = 24,
+    conversation_id: str | None = None,
+    prior_messages: list[Any] | None = None,
+    previous_constraints: ProductConstraints | None = None,
+    prior_recommended_ids: list[str] | None = None,
 ) -> AssistantRecommendResponse:
     """Execute the compiled LangGraph recommendation workflow for a single query."""
     app_graph = build_recommendation_graph(
@@ -481,10 +519,15 @@ async def run_recommendation_agent(
         freshness_threshold_hours=freshness_threshold_hours,
     )
     initial_state: RecoSmartAgentState = {
-        "messages": [],
+        "messages": list(prior_messages or []),
+        "conversation_id": conversation_id,
         "user_query": query,
         "top_k": top_k,
         "exclude_stale": exclude_stale,
+        "previous_constraints": previous_constraints,
+        "prior_recommended_ids": list(prior_recommended_ids or []),
+        "resolved_reference_ids": [],
+        "reference_action": "none",
         "constraints": ProductConstraints(exclude_stale=exclude_stale),
         "needs_clarification": False,
         "clarification_questions": [],
@@ -501,4 +544,5 @@ async def run_recommendation_agent(
     final = result.get("final_response")
     if final is None:
         raise RuntimeError("Recommendation graph completed without producing final_response.")
+    final.conversation_id = conversation_id
     return final
