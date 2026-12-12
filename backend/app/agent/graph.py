@@ -11,6 +11,7 @@ from typing import Any
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
+from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -271,16 +272,21 @@ def build_recommendation_graph(
                 if resolution.resolved_reference_ids
                 else ""
             )
-            updates["messages"] = [
-                SystemMessage(content=_SYSTEM_PROMPT),
-                HumanMessage(
-                    content=(
-                        f"User request: {state['user_query']}\n"
-                        f"Merged constraints: {resolution.constraints.model_dump_json()}"
-                        f"{ref_note}"
-                    )
-                ),
-            ]
+            human_msg = HumanMessage(
+                content=(
+                    f"User request: {state['user_query']}\n"
+                    f"Merged constraints: {resolution.constraints.model_dump_json()}"
+                    f"{ref_note}"
+                )
+            )
+            has_system = any(
+                isinstance(m, SystemMessage) for m in state.get("messages", [])
+            )
+            updates["messages"] = (
+                [human_msg]
+                if has_system
+                else [SystemMessage(content=_SYSTEM_PROMPT), human_msg]
+            )
         return updates
 
     async def ask_clarification_node(state: RecoSmartAgentState) -> dict[str, Any]:
@@ -291,8 +297,8 @@ def build_recommendation_graph(
         )
         return {
             "final_response": AssistantRecommendResponse(
-                response_mode=state["response_mode"],
-                model_name=state["model_name"],
+                response_mode="deterministic_fallback",
+                model_name=None,
                 needs_clarification=True,
                 clarification_questions=questions,
                 constraints=state["constraints"],
@@ -556,8 +562,13 @@ async def run_recommendation_agent(
         ]
 
     def _make_state(active_model: BaseChatModel | None) -> RecoSmartAgentState:
+        initial_messages = (
+            [SystemMessage(content=_SYSTEM_PROMPT), *trimmed_messages]
+            if active_model is not None
+            else list(trimmed_messages)
+        )
         return {
-            "messages": list(trimmed_messages),
+            "messages": initial_messages,
             "conversation_id": conversation_id,
             "user_query": query,
             "top_k": top_k,
@@ -606,6 +617,14 @@ async def run_recommendation_agent(
             )
             final.failover_triggered = failover_triggered
             return final
+        except GraphRecursionError:
+            failover_triggered = True
+            logger.warning(
+                "LLM provider '%s' exceeded recursion_limit (%d); falling back to deterministic mode.",
+                provider_entry.provider,
+                max_iterations,
+            )
+            break
         except Exception as exc:
             if not is_transient_provider_error(exc):
                 raise
