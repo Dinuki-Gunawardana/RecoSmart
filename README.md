@@ -147,3 +147,13 @@ RecoSmart uses **only** official manufacturer documentation (Lenovo PSREF, HP Qu
 4. Two older Kapruka accessory listings remained stale (>24 hours) at the last inspection.
 5. Kapruka listings still require manual `candidate_review` matching before linking to curated SKUs.
 6. RAG `use_case_notes` and `tradeoff_notes` documents are not populated (only official `spec_summary` documents are ingested).
+
+---
+
+## 7. Security, Reliability & Known Limitations
+
+- **Secrets & Environment:** Database credentials and optional LLM API keys are stored solely in git-ignored `backend/.env` (`SecretStr` in `Settings`) and are never exposed in frontend code, logs, or API error responses.
+- **SQL & Rendering Safety:** All database queries use SQLAlchemy 2.x ORM / parameterized queries; frontend external links (`RecommendationCards`, `RagCitationsPanel`) enforce `https:` via `getSafeExternalHref` with `rel="noopener noreferrer"`.
+- **CORS & Local Proxy:** FastAPI intentionally omits wildcard CORS; local development routes frontend `/api/v1/*` requests through Vite's `/api` proxy (`frontend/vite.config.ts`). Separate-origin deployment in a future stage will require explicit `CORSMiddleware` allowlisting.
+- **Historical Turn Persistence:** Reloading an older conversation via `GET /api/v1/assistant/conversations/{id}` restores chronological message text, `response_mode`, `active_constraints`, and `recommended_config_ids`, but does not persist full serialized offer or RAG citation objects per historical turn.
+- **Data Freshness & Catalogue Coverage:** Budget-constrained searches (`max_budget_lkr`) require linked, fresh (`<= 24h`) Kapruka offers; until Kapruka listings match curated SKUs, budget-filtered queries may return zero matches.
