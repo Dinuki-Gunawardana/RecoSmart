@@ -53,7 +53,7 @@ class Settings(BaseSettings):
     LLM_TIMEOUT_SECONDS: float = Field(default=30.0, ge=5.0, le=120.0)
     LLM_MAX_OUTPUT_TOKENS: int = Field(default=600, ge=128, le=4096)
     LLM_MAX_HISTORY_MESSAGES: int = Field(default=8, ge=0, le=40)
-    LLM_MAX_AGENT_ITERATIONS: int = Field(default=8, ge=2, le=20)
+    LLM_MAX_AGENT_ITERATIONS: int = Field(default=12, ge=2, le=20)
     GEMINI_API_KEY: SecretStr | None = None
     GROQ_API_KEY: SecretStr | None = None
 

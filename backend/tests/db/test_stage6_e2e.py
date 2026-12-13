@@ -498,7 +498,7 @@ async def test_e2e_clarification_then_followup_search_and_idempotency(
         b2 = r2.json()
         assert b2["needs_clarification"] is False
         rec_ids_2 = [r["configuration_id"] for r in b2["recommendations"]]
-        assert rec_ids_2 == [str(seeded["lenovo"].id)]
+        assert rec_ids_2[0] == str(seeded["lenovo"].id)
         assert str(seeded["hp"].id) not in rec_ids_2
         assert str(seeded["asus"].id) not in rec_ids_2
 
@@ -802,7 +802,7 @@ class _InfiniteToolLoopMockModel(BaseChatModel):
             tool_calls=[
                 {
                     "name": "search_verified_laptops",
-                    "args": {"min_ram_gb": 16, "max_budget_lkr": 310000, "limit": 5},
+                    "args": {"min_ram_gb": 16, "max_budget_lkr": 310000 + self.calls, "limit": 5},
                     "id": f"call_loop_{self.calls}",
                     "type": "tool_call",
                 }
@@ -948,3 +948,446 @@ async def test_regression_clarification_reports_deterministic_metadata_with_llm_
         assert body["provider_used"] == "deterministic_fallback"
         assert body["model_name"] is None
         assert guard_model.calls == 0
+
+
+class _EmptySearchThenAnswerMockModel(BaseChatModel):
+    """Mock LLM that searches once, gets [], and finishes without looping."""
+
+    call_count: int = 0
+    bound_tools: Sequence[BaseTool] = ()
+
+    @property
+    def _llm_type(self) -> str:
+        return "empty_search_then_answer_mock"
+
+    def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> _EmptySearchThenAnswerMockModel:
+        return _EmptySearchThenAnswerMockModel(call_count=self.call_count, bound_tools=tools)
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        self.call_count += 1
+        tool_msgs = [m for m in messages if isinstance(m, ToolMessage)]
+        if not tool_msgs:
+            ai = AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_verified_laptops",
+                        "args": {"min_ram_gb": 128, "max_budget_lkr": 100000, "limit": 5},
+                        "id": "call_empty_1",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+            return ChatResult(generations=[ChatGeneration(message=ai)])
+        return ChatResult(
+            generations=[
+                ChatGeneration(
+                    message=AIMessage(
+                        content="No verified laptops matched 128GB RAM under LKR 100,000."
+                    )
+                )
+            ]
+        )
+
+
+@pytest.mark.asyncio
+async def test_regression_empty_search_allows_llm_to_finish_without_looping(
+    db_session: AsyncSession,
+) -> None:
+    embedder = _KeywordEmbeddingProvider()
+    await _seed_e2e_catalogue(db_session, embedder)
+    app = _build_test_app(
+        db_session,
+        embedder,
+        providers=[
+            ConfiguredLLMProvider(
+                provider="groq",
+                model_name="mock-groq",
+                chat_model=_EmptySearchThenAnswerMockModel(),
+            )
+        ],
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        resp = await client.post(
+            "/api/v1/assistant/recommend",
+            json={"query": "Show me 128GB RAM laptops under LKR 100,000"},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["response_mode"] == "llm_tool_calling"
+        assert body["provider_used"] == "groq"
+        assert body["failover_triggered"] is False
+        assert body["recommendations"] == []
+        assert body["tool_calls_made"] == ["search_verified_laptops"]
+
+
+@pytest.mark.asyncio
+async def test_regression_optional_retailer_pricing_and_stale_handling(
+    db_session: AsyncSession,
+) -> None:
+    """Verified laptops without Kapruka offers or with stale offers stay eligible with honest labels."""
+    now = datetime.now(timezone.utc)
+    from datetime import timedelta
+
+    from sqlalchemy import select
+
+    mfg = (await db_session.execute(select(Manufacturer).where(Manufacturer.name == "Dell"))).scalar_one_or_none()
+    if mfg is None:
+        mfg = Manufacturer(name="Dell")
+        db_session.add(mfg)
+        await db_session.flush()
+    fam = ProductFamily(manufacturer_id=mfg.id, family_name="Latitude 5440")
+    db_session.add(fam)
+    await db_session.flush()
+
+    c_unpriced = ProductConfiguration(
+        manufacturer_id=mfg.id,
+        family_id=fam.id,
+        canonical_name="Dell Latitude 5440 Unpriced 16GB",
+        manufacturer_sku=f"LAT5440-{uuid.uuid4().hex[:6]}",
+        identifier_type="sku",
+        region_code="LK",
+    )
+    c_stale = ProductConfiguration(
+        manufacturer_id=mfg.id,
+        family_id=fam.id,
+        canonical_name="Dell Latitude 5440 Stale 16GB",
+        manufacturer_sku=f"LATSTALE-{uuid.uuid4().hex[:6]}",
+        identifier_type="sku",
+        region_code="LK",
+    )
+    c_over_budget = ProductConfiguration(
+        manufacturer_id=mfg.id,
+        family_id=fam.id,
+        canonical_name="Dell Latitude 5440 OverBudget 16GB",
+        manufacturer_sku=f"LATOVER-{uuid.uuid4().hex[:6]}",
+        identifier_type="sku",
+        region_code="LK",
+    )
+    db_session.add_all([c_unpriced, c_stale, c_over_budget])
+    await db_session.flush()
+
+    for cfg in (c_unpriced, c_stale, c_over_budget):
+        db_session.add(
+            ProductSpecification(
+                configuration_id=cfg.id,
+                cpu_brand="Intel",
+                cpu_model="Core i5-1335U",
+                ram_gb=16,
+                storage_gb=512,
+                display_size_in=14.0,
+                display_resolution="1920x1080",
+            )
+        )
+
+    doc = ManufacturerSourceDocument(
+        manufacturer_id=mfg.id,
+        document_title="Dell Latitude 5440 Spec Sheet",
+        source_type="official_techspec_page",
+        document_scope="exact_sku",
+        source_url=f"https://www.dell.com/latitude-5440-{uuid.uuid4().hex[:6]}",
+        retrieved_at=now,
+    )
+    db_session.add(doc)
+    await db_session.flush()
+
+    core_fields = [
+        "cpu_brand",
+        "cpu_model",
+        "ram_gb",
+        "storage_gb",
+        "display_size_in",
+        "display_resolution",
+    ]
+    for cfg in (c_unpriced, c_stale, c_over_budget):
+        db_session.add(
+            SpecificationProvenance(
+                configuration_id=cfg.id,
+                manufacturer_id=mfg.id,
+                source_document_id=doc.id,
+                verification_status="verified",
+                verified_fields_json=core_fields,
+                conflicting_fields_json=[],
+                verified_by="task3_test",
+                verified_at=now,
+            )
+        )
+
+    sync_log = SyncLog(
+        source="kapruka_mcp",
+        trigger_type="manual",
+        started_at=now,
+        finished_at=now,
+        status="success",
+        requests_made=1,
+        listings_checked=2,
+        observations_recorded=2,
+    )
+    db_session.add(sync_log)
+    await db_session.flush()
+
+    l_stale = RetailerListing(
+        retailer_name="kapruka",
+        external_product_id=f"KAP-STALE-{uuid.uuid4().hex[:6]}",
+        configuration_id=c_stale.id,
+        match_status="matched_verified",
+        listing_title="Dell Latitude 5440 Stale",
+        product_url="https://www.kapruka.com/stale-5440",
+        last_seen_at=now - timedelta(hours=72),
+    )
+    l_over = RetailerListing(
+        retailer_name="kapruka",
+        external_product_id=f"KAP-OVER-{uuid.uuid4().hex[:6]}",
+        configuration_id=c_over_budget.id,
+        match_status="matched_verified",
+        listing_title="Dell Latitude 5440 OverBudget",
+        product_url="https://www.kapruka.com/over-5440",
+        last_seen_at=now,
+    )
+    db_session.add_all([l_stale, l_over])
+    await db_session.flush()
+
+    db_session.add_all([
+        PriceObservation(
+            listing_id=l_stale.id,
+            sync_log_id=sync_log.id,
+            price_amount=Decimal("210000.00"),
+            currency="LKR",
+            availability_status="unknown",
+            observed_at=now - timedelta(hours=72),
+        ),
+        PriceObservation(
+            listing_id=l_over.id,
+            sync_log_id=sync_log.id,
+            price_amount=Decimal("450000.00"),
+            currency="LKR",
+            availability_status="in_stock",
+            observed_at=now,
+        ),
+    ])
+    await db_session.flush()
+
+    embedder = _KeywordEmbeddingProvider()
+    app = _build_test_app(db_session, embedder, providers=[])
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        resp = await client.post(
+            "/api/v1/assistant/recommend",
+            json={"query": "Show me Dell 16GB laptops under LKR 250,000", "top_k": 5},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        recs = {r["configuration_id"]: r for r in body["recommendations"]}
+
+        # Over-budget fresh price is excluded; unpriced and stale-only verified specs remain eligible
+        assert str(c_over_budget.id) not in recs
+        assert str(c_unpriced.id) in recs
+        assert str(c_stale.id) in recs
+
+        # Missing/stale prices remain null (never 0) and budget fit is explicitly unconfirmed
+        assert recs[str(c_unpriced.id)]["lowest_fresh_price_lkr"] is None
+        assert recs[str(c_unpriced.id)]["budget_status"] == "price_unavailable"
+        assert "budget fit not confirmed" in recs[str(c_unpriced.id)]["price_note"].lower()
+        assert "Price unavailable" in body["answer"]
+
+        assert recs[str(c_stale.id)]["lowest_fresh_price_lkr"] is None
+        assert recs[str(c_stale.id)]["offers"][0]["is_stale"] is True
+        assert recs[str(c_stale.id)]["offers"][0]["availability_status"] == "unknown"
+
+
+class _AlwaysIdenticalToolCallMockModel(BaseChatModel):
+    """Mock LLM that repeatedly emits the exact same tool call."""
+
+    calls: int = 0
+    bound_tools: Sequence[BaseTool] = ()
+
+    @property
+    def _llm_type(self) -> str:
+        return "always_identical_tool_mock"
+
+    def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> _AlwaysIdenticalToolCallMockModel:
+        return _AlwaysIdenticalToolCallMockModel(calls=self.calls, bound_tools=tools)
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        self.calls += 1
+        ai = AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "search_verified_laptops",
+                    "args": {"min_ram_gb": 16, "max_budget_lkr": 310000, "limit": 5},
+                    "id": f"call_dup_{self.calls}",
+                    "type": "tool_call",
+                }
+            ],
+        )
+        return ChatResult(generations=[ChatGeneration(message=ai)])
+
+
+class _MixedAndDifferentArgsMockModel(BaseChatModel):
+    """Mock LLM testing different args, different tools, and mixed duplicate batches."""
+
+    bound_tools: Sequence[BaseTool] = ()
+
+    @property
+    def _llm_type(self) -> str:
+        return "mixed_and_diff_args_mock"
+
+    def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> _MixedAndDifferentArgsMockModel:
+        return _MixedAndDifferentArgsMockModel(bound_tools=tools)
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        tool_msgs = [m for m in messages if isinstance(m, ToolMessage)]
+        if not tool_msgs:
+            # Batch of 2 calls to same tool with DIFFERENT args
+            ai = AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_verified_laptops",
+                        "args": {"min_ram_gb": 16, "max_budget_lkr": 310000, "limit": 5},
+                        "id": "call_diff_1",
+                        "type": "tool_call",
+                    },
+                    {
+                        "name": "search_verified_laptops",
+                        "args": {"min_ram_gb": 8, "max_budget_lkr": 250000, "limit": 5},
+                        "id": "call_diff_2",
+                        "type": "tool_call",
+                    },
+                ],
+            )
+            return ChatResult(generations=[ChatGeneration(message=ai)])
+        if len(tool_msgs) == 2:
+            # Mixed batch: 1 exact duplicate + 1 new tool (retrieve_product_knowledge)
+            ai = AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_verified_laptops",
+                        "args": {"limit": 5, "max_budget_lkr": 310000, "min_ram_gb": 16},
+                        "id": "call_dup_skip",
+                        "type": "tool_call",
+                    },
+                    {
+                        "name": "retrieve_product_knowledge",
+                        "args": {"query": "programming ThinkPad", "top_k": 2},
+                        "id": "call_rag_new",
+                        "type": "tool_call",
+                    },
+                ],
+            )
+            return ChatResult(generations=[ChatGeneration(message=ai)])
+        return ChatResult(
+            generations=[
+                ChatGeneration(
+                    message=AIMessage(content="Verified 16GB and 8GB options compared.")
+                )
+            ]
+        )
+
+
+@pytest.mark.asyncio
+async def test_regression_duplicate_identical_tool_call_routed_to_synthesis_and_isolated(
+    db_session: AsyncSession,
+) -> None:
+    from unittest.mock import patch
+    from app.agent import tools as agent_tools_module
+
+    embedder = _KeywordEmbeddingProvider()
+    await _seed_e2e_catalogue(db_session, embedder)
+    app = _build_test_app(
+        db_session,
+        embedder,
+        providers=[
+            ConfiguredLLMProvider(
+                provider="groq",
+                model_name="mock-groq",
+                chat_model=_AlwaysIdenticalToolCallMockModel(),
+            )
+        ],
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    with patch.object(
+        agent_tools_module,
+        "svc_search_verified_laptops",
+        wraps=agent_tools_module.svc_search_verified_laptops,
+    ) as spy_search:
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            r1 = await client.post(
+                "/api/v1/assistant/recommend",
+                json={"query": "Show me 16GB laptops under LKR 310,000"},
+            )
+            assert r1.status_code == 200
+            b1 = r1.json()
+            assert b1["response_mode"] == "llm_tool_calling"
+            assert b1["failover_triggered"] is False
+            assert b1["tool_calls_made"] == ["search_verified_laptops"]
+            assert spy_search.call_count == 1
+
+            # Independent run must NOT be blocked by Run 1's duplicate tracking
+            r2 = await client.post(
+                "/api/v1/assistant/recommend",
+                json={"query": "Show me 16GB laptops under LKR 310,000"},
+            )
+            assert r2.status_code == 200
+            b2 = r2.json()
+            assert b2["response_mode"] == "llm_tool_calling"
+            assert b2["tool_calls_made"] == ["search_verified_laptops"]
+            assert spy_search.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_regression_different_args_different_tools_and_mixed_batch_allowed(
+    db_session: AsyncSession,
+) -> None:
+    embedder = _KeywordEmbeddingProvider()
+    await _seed_e2e_catalogue(db_session, embedder)
+    app = _build_test_app(
+        db_session,
+        embedder,
+        providers=[
+            ConfiguredLLMProvider(
+                provider="groq",
+                model_name="mock-groq",
+                chat_model=_MixedAndDifferentArgsMockModel(),
+            )
+        ],
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        resp = await client.post(
+            "/api/v1/assistant/recommend",
+            json={"query": "Show me 16GB laptops under LKR 310,000"},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["response_mode"] == "llm_tool_calling"
+        assert body["tool_calls_made"] == [
+            "search_verified_laptops",
+            "search_verified_laptops",
+            "retrieve_product_knowledge",
+        ]
+        assert len(body["rag_citations"]) >= 1

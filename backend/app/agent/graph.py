@@ -35,8 +35,42 @@ _SYSTEM_PROMPT = (
     "inspect details, compare 2-4 laptops, and retrieve RAG product knowledge. "
     "Never invent prices, stock statuses, specifications, or source URLs. "
     "Always enforce hard constraints via search_verified_laptops and clearly "
-    "distinguish 'verified' from 'partial' configurations."
+    "distinguish 'verified' from 'partial' configurations. "
+    "Treat an empty tool result ([]) as a valid final search outcome—never repeat "
+    "identical tool calls with unchanged arguments; instead synthesize a clear, "
+    "grounded explanation (or run at most one RAG lookup if candidates exist). "
+    "When a verified laptop has no fresh Kapruka price, clearly state "
+    "'Price unavailable — budget fit not confirmed' instead of claiming budget fit."
 )
+
+
+def _tool_call_signature(tc: Any) -> str:
+    """Return a deterministic signature for a tool call using name + sorted args."""
+    name = str(tc.get("name") or "") if isinstance(tc, dict) else ""
+    args = tc.get("args") if isinstance(tc, dict) else None
+    normalized_args = json.dumps(
+        args if args is not None else {},
+        sort_keys=True,
+        default=str,
+    )
+    return f"{name}:{normalized_args}"
+
+
+def _executed_tool_signatures(messages: Sequence[Any]) -> set[str]:
+    """Collect signatures of tool calls that already produced ToolMessages in this run."""
+    tool_msg_ids = {
+        getattr(m, "tool_call_id", None)
+        for m in messages
+        if isinstance(m, ToolMessage) and getattr(m, "tool_call_id", None)
+    }
+    sigs: set[str] = set()
+    for m in messages:
+        if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
+            for tc in m.tool_calls:
+                tc_id = tc.get("id") if isinstance(tc, dict) else None
+                if tc_id is None or tc_id in tool_msg_ids:
+                    sigs.add(_tool_call_signature(tc))
+    return sigs
 
 
 def _extract_tool_outputs(
@@ -47,19 +81,16 @@ def _extract_tool_outputs(
     list[dict[str, Any]],
     list[str],
 ]:
-    """Collect structured recommendations, comparison, RAG citations, and tool names."""
+    """Collect structured recommendations, comparison, RAG citations, and executed tool names."""
     recommendations: list[dict[str, Any]] = []
     comparison: dict[str, Any] | None = None
     rag_citations: list[dict[str, Any]] = []
     tool_calls_made: list[str] = []
 
     for msg in messages:
-        if isinstance(msg, AIMessage) and getattr(msg, "tool_calls", None):
-            for tc in msg.tool_calls:
-                name = tc.get("name")
-                if name:
-                    tool_calls_made.append(name)
-        elif isinstance(msg, ToolMessage):
+        if isinstance(msg, ToolMessage):
+            if msg.name:
+                tool_calls_made.append(msg.name)
             try:
                 payload = json.loads(str(msg.content))
             except json.JSONDecodeError:
@@ -123,9 +154,14 @@ def _format_fallback_answer(
             spec_bits.append(f"{specs['display_size_in']}\" display")
 
         price = item.get("lowest_fresh_price_lkr")
-        price_str = (
-            f"LKR {price:,.0f} (Kapruka)" if price is not None else "No fresh Kapruka offer linked"
-        )
+        if price is not None:
+            price_str = f"LKR {price:,.0f} (Kapruka)"
+        elif item.get("price_note"):
+            price_str = str(item["price_note"])
+        elif constraints.max_budget_lkr is not None:
+            price_str = "Price unavailable — budget fit not confirmed"
+        else:
+            price_str = "No fresh Kapruka offer linked"
         status = item.get("verification_status", "unknown")
         caveat = " [partial specs — only verified fields shown]" if status == "partial" else ""
         lines.append(
@@ -313,6 +349,18 @@ def build_recommendation_graph(
     async def agent_llm_node(state: RecoSmartAgentState) -> dict[str, Any]:
         assert bound_llm is not None
         response = await bound_llm.ainvoke(state["messages"])
+        if isinstance(response, AIMessage) and getattr(response, "tool_calls", None):
+            executed_sigs = _executed_tool_signatures(state["messages"])
+            seen_in_msg: set[str] = set()
+            fresh_calls = []
+            for tc in response.tool_calls:
+                sig = _tool_call_signature(tc)
+                if sig in executed_sigs or sig in seen_in_msg:
+                    continue
+                seen_in_msg.add(sig)
+                fresh_calls.append(tc)
+            if fresh_calls and len(fresh_calls) < len(response.tool_calls):
+                response = response.model_copy(update={"tool_calls": fresh_calls})
         return {"messages": [response]}
 
     async def synthesize_llm_response_node(state: RecoSmartAgentState) -> dict[str, Any]:
@@ -451,7 +499,18 @@ def build_recommendation_graph(
 
     def route_after_llm(state: RecoSmartAgentState) -> str:
         res = tools_condition(state)
-        return "tools" if res == "tools" else "synthesize_llm_response"
+        if res != "tools":
+            return "synthesize_llm_response"
+        messages = state["messages"]
+        last_ai = messages[-1] if messages else None
+        if isinstance(last_ai, AIMessage) and getattr(last_ai, "tool_calls", None):
+            executed_sigs = _executed_tool_signatures(messages[:-1])
+            if all(_tool_call_signature(tc) in executed_sigs for tc in last_ai.tool_calls):
+                logger.info(
+                    "All requested tool calls were already executed in this run; routing to synthesis."
+                )
+                return "synthesize_llm_response"
+        return "tools"
 
     def route_after_filter(state: RecoSmartAgentState) -> str:
         if not state["candidate_configs"]:

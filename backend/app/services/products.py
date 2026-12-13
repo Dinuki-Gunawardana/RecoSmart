@@ -59,6 +59,8 @@ class VerifiedLaptopSummary:
     source_citations: list[dict[str, str]]
     offers: list[VerifiedOfferInfo]
     lowest_fresh_price_lkr: float | None
+    budget_status: str = "not_applicable"
+    price_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize summary to a JSON-safe dictionary."""
@@ -265,20 +267,56 @@ async def search_verified_laptops(
             ]
             if not eligible_offers:
                 continue
+
+        budget_status = "not_applicable"
+        price_note: str | None = None
+        has_stale_only = bool(summary.offers) and not eligible_offers
+
         if max_budget_lkr is not None:
-            within_budget = [
-                o
-                for o in eligible_offers
-                if o.currency.upper() == "LKR" and o.price_amount <= max_budget_lkr
+            lkr_offers = [
+                o for o in eligible_offers if o.currency.upper() == "LKR"
             ]
-            if not within_budget:
-                continue
+            if lkr_offers:
+                within_budget = [
+                    o for o in lkr_offers if o.price_amount <= max_budget_lkr
+                ]
+                if not within_budget:
+                    continue
+                budget_status = "within_budget"
+            else:
+                budget_status = "price_unavailable"
+                price_note = (
+                    "Stale retailer price (>24h) — budget fit not confirmed"
+                    if has_stale_only
+                    else "Price unavailable — budget fit not confirmed"
+                )
+        elif has_stale_only:
+            price_note = "Stale retailer price (>24h) — current price unavailable"
+
+        if budget_status != summary.budget_status or price_note != summary.price_note:
+            summary = VerifiedLaptopSummary(
+                configuration_id=summary.configuration_id,
+                canonical_name=summary.canonical_name,
+                manufacturer=summary.manufacturer,
+                family=summary.family,
+                manufacturer_sku=summary.manufacturer_sku,
+                identifier_type=summary.identifier_type,
+                verification_status=summary.verification_status,
+                has_unresolved_conflicts=summary.has_unresolved_conflicts,
+                verified_specs=summary.verified_specs,
+                conflicting_fields=summary.conflicting_fields,
+                source_citations=summary.source_citations,
+                offers=summary.offers,
+                lowest_fresh_price_lkr=summary.lowest_fresh_price_lkr,
+                budget_status=budget_status,
+                price_note=price_note,
+            )
 
         results.append(summary)
-        if len(results) >= max(1, limit):
-            break
 
-    return results
+    # Prioritize confirmed within-budget priced matches ahead of unpriced spec matches
+    results.sort(key=lambda item: (0 if item.lowest_fresh_price_lkr is not None else 1))
+    return results[: max(1, limit)]
 
 
 async def get_laptop_details(
