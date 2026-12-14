@@ -431,3 +431,248 @@ async def test_candidate_refresh_appends_observation_and_handles_timeouts_safely
             assert len(obs_ok) == 2
             assert len(obs_to) == 1
             assert obs_to[0].availability_status == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_r5_manual_match_rematch_revert_and_audit_history() -> None:
+    """Verify R5 audit previous_configuration_id tracking and candidate_review/unmatched/rejected cleanup."""
+    from datetime import datetime, timezone
+    from sqlalchemy.orm import selectinload
+    from app.models.catalog import (
+        Manufacturer,
+        ProductConfiguration,
+        ProductFamily,
+        ProductSpecification,
+    )
+    from app.models.provenance import ManufacturerSourceDocument, SpecificationProvenance
+    from app.repositories.retailer import RetailerRepository
+    from app.services.products import search_verified_laptops
+
+    settings = _get_test_settings()
+    test_settings = Settings(
+        _env_file=None,
+        APP_ENV="test",
+        POSTGRES_HOST=settings.POSTGRES_HOST,
+        POSTGRES_PORT=settings.POSTGRES_PORT,
+        POSTGRES_USER=settings.POSTGRES_USER,
+        POSTGRES_PASSWORD=settings.POSTGRES_PASSWORD.get_secret_value(),
+        POSTGRES_DB=settings.POSTGRES_TEST_DB,
+        POSTGRES_TEST_DB=settings.POSTGRES_TEST_DB,
+    )
+    app = create_app(test_settings)
+    now = datetime.now(timezone.utc)
+    ext_id = f"KAP-R5-{uuid.uuid4().hex[:8]}"
+
+    async with app.router.lifespan_context(app):
+        sf = app.state.session_factory
+        async with sf() as session:
+            async with session.begin():
+                mfg = Manufacturer(name=f"R5Brand-{uuid.uuid4().hex[:6]}")
+                session.add(mfg)
+                await session.flush()
+                fam = ProductFamily(manufacturer_id=mfg.id, family_name="R5 Family")
+                session.add(fam)
+                await session.flush()
+
+                cfg_a = ProductConfiguration(
+                    manufacturer_id=mfg.id,
+                    family_id=fam.id,
+                    canonical_name="R5 Laptop Config A (16GB)",
+                    manufacturer_sku=f"R5A-{uuid.uuid4().hex[:6]}",
+                    identifier_type="sku",
+                    region_code="LK",
+                )
+                cfg_b = ProductConfiguration(
+                    manufacturer_id=mfg.id,
+                    family_id=fam.id,
+                    canonical_name="R5 Laptop Config B (16GB)",
+                    manufacturer_sku=f"R5B-{uuid.uuid4().hex[:6]}",
+                    identifier_type="sku",
+                    region_code="LK",
+                )
+                session.add_all([cfg_a, cfg_b])
+                await session.flush()
+
+                for cfg in (cfg_a, cfg_b):
+                    session.add(
+                        ProductSpecification(
+                            configuration_id=cfg.id,
+                            cpu_brand="Intel",
+                            cpu_model="Core i5-1335U",
+                            ram_gb=16,
+                            storage_gb=512,
+                            display_size_in=14.0,
+                            display_resolution="1920x1080",
+                        )
+                    )
+                doc = ManufacturerSourceDocument(
+                    manufacturer_id=mfg.id,
+                    document_title="R5 Official Spec",
+                    source_type="official_techspec_page",
+                    document_scope="exact_sku",
+                    source_url=f"https://example.com/r5-{uuid.uuid4().hex[:6]}",
+                    retrieved_at=now,
+                )
+                session.add(doc)
+                await session.flush()
+
+                core_fields = [
+                    "cpu_brand",
+                    "cpu_model",
+                    "ram_gb",
+                    "storage_gb",
+                    "display_size_in",
+                    "display_resolution",
+                ]
+                for cfg in (cfg_a, cfg_b):
+                    session.add(
+                        SpecificationProvenance(
+                            configuration_id=cfg.id,
+                            manufacturer_id=mfg.id,
+                            source_document_id=doc.id,
+                            verification_status="verified",
+                            verified_fields_json=core_fields,
+                            conflicting_fields_json=[],
+                            verified_by="r5_test",
+                            verified_at=now,
+                        )
+                    )
+                cfg_a_id, cfg_b_id = cfg_a.id, cfg_b.id
+
+        # Ingest candidate listing as candidate_review with LKR 240,000 in_stock
+        cand = NormalizedKaprukaListing(
+            external_product_id=ext_id,
+            parent_product_id=ext_id,
+            listing_title="R5 Candidate Laptop",
+            product_url=f"https://www.kapruka.com/buyonline/{ext_id}",
+            price_amount=Decimal("240000.00"),
+            currency="LKR",
+            availability_status="in_stock",
+        )
+        mock_client = _make_mock_kapruka_client(search_items=[cand])
+        await kapruka_sync.run_kapruka_sync(
+            sf, mock_client, queries=["laptop"], refresh_matched=False
+        )
+
+        async with sf() as session:
+            listing = await RetailerRepository(session).get_listing_by_external_id("kapruka", ext_id)
+            assert listing is not None
+            listing_id = listing.id
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as http_client:
+            # A. Initial manual match -> Config A (previous_configuration_id must be None)
+            r1 = await http_client.post(
+                f"/api/v1/admin/listings/{listing_id}/match",
+                json={
+                    "match_status": "matched_verified",
+                    "configuration_id": str(cfg_a_id),
+                    "actor": "reviewer_1",
+                    "notes": "Initial match to A",
+                },
+            )
+            assert r1.status_code == 200
+            assert r1.json()["configuration_id"] == str(cfg_a_id)
+
+            # B. Re-match A -> B (previous_configuration_id must be A)
+            r2 = await http_client.post(
+                f"/api/v1/admin/listings/{listing_id}/match",
+                json={
+                    "match_status": "matched_verified",
+                    "configuration_id": str(cfg_b_id),
+                    "actor": "reviewer_2",
+                    "notes": "Re-match to B",
+                },
+            )
+            assert r2.status_code == 200
+            assert r2.json()["configuration_id"] == str(cfg_b_id)
+
+            # C. Revert B -> candidate_review (configuration_id cleared; excluded from offers & budget fit)
+            r3 = await http_client.post(
+                f"/api/v1/admin/listings/{listing_id}/match",
+                json={
+                    "match_status": "candidate_review",
+                    "actor": "reviewer_2",
+                    "notes": "Needs further evidence",
+                },
+            )
+            assert r3.status_code == 200
+            assert r3.json()["match_status"] == "candidate_review"
+            assert r3.json()["configuration_id"] is None
+
+            offers_b = await http_client.get(f"/api/v1/products/{cfg_b_id}/offers")
+            assert offers_b.status_code == 200
+            assert offers_b.json() == []
+
+            async with sf() as check_session:
+                found = await search_verified_laptops(
+                    check_session,
+                    max_budget_lkr=250000.0,
+                    min_ram_gb=16,
+                    manufacturer=mfg.name,
+                    limit=5,
+                )
+                by_id = {x.configuration_id: x for x in found}
+                assert str(cfg_b_id) in by_id
+                assert by_id[str(cfg_b_id)].offers == []
+                assert by_id[str(cfg_b_id)].lowest_fresh_price_lkr is None
+                assert by_id[str(cfg_b_id)].budget_status == "price_unavailable"
+
+            # D. Re-match to A, then test unmatched and rejected clear configuration_id
+            await http_client.post(
+                f"/api/v1/admin/listings/{listing_id}/match",
+                json={"match_status": "matched_verified", "configuration_id": str(cfg_a_id), "actor": "reviewer_1"},
+            )
+            r_unm = await http_client.post(
+                f"/api/v1/admin/listings/{listing_id}/match",
+                json={"match_status": "unmatched", "actor": "reviewer_1", "notes": "Insufficient evidence"},
+            )
+            assert r_unm.status_code == 200
+            assert r_unm.json()["configuration_id"] is None
+            assert (await http_client.get(f"/api/v1/products/{cfg_a_id}/offers")).json() == []
+
+            await http_client.post(
+                f"/api/v1/admin/listings/{listing_id}/match",
+                json={"match_status": "matched_verified", "configuration_id": str(cfg_a_id), "actor": "reviewer_1"},
+            )
+            r_rej = await http_client.post(
+                f"/api/v1/admin/listings/{listing_id}/match",
+                json={"match_status": "rejected", "actor": "reviewer_1", "notes": "Wrong model"},
+            )
+            assert r_rej.status_code == 200
+            assert r_rej.json()["configuration_id"] is None
+            assert (await http_client.get(f"/api/v1/products/{cfg_a_id}/offers")).json() == []
+
+        # E. Verify complete chronological AdminAuditLog history
+        async with sf() as audit_session:
+            logs = (
+                await audit_session.execute(
+                    select(AdminAuditLog)
+                    .where(AdminAuditLog.target_id == listing_id)
+                    .order_by(AdminAuditLog.created_at.asc())
+                )
+            ).scalars().all()
+            assert len(logs) == 7
+            assert logs[0].actor == "reviewer_1"
+            assert logs[0].action == "match_retailer_listing"
+            assert logs[0].target_table == "retailer_listings"
+            assert logs[0].created_at is not None
+            assert logs[0].details_json["previous_configuration_id"] is None
+            assert logs[0].details_json["new_configuration_id"] == str(cfg_a_id)
+
+            assert logs[1].actor == "reviewer_2"
+            assert logs[1].details_json["previous_configuration_id"] == str(cfg_a_id)
+            assert logs[1].details_json["new_configuration_id"] == str(cfg_b_id)
+
+            assert logs[2].details_json["previous_match_status"] == "matched_verified"
+            assert logs[2].details_json["new_match_status"] == "candidate_review"
+            assert logs[2].details_json["previous_configuration_id"] == str(cfg_b_id)
+            assert logs[2].details_json["new_configuration_id"] is None
+
+            assert logs[4].details_json["new_match_status"] == "unmatched"
+            assert logs[4].details_json["previous_configuration_id"] == str(cfg_a_id)
+            assert logs[4].details_json["new_configuration_id"] is None
+
+            assert logs[6].details_json["new_match_status"] == "rejected"
+            assert logs[6].details_json["previous_configuration_id"] == str(cfg_a_id)
+            assert logs[6].details_json["new_configuration_id"] is None

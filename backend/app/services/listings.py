@@ -94,6 +94,11 @@ async def match_listing_to_configuration(
     if listing is None:
         raise ListingNotFoundError(f"Retailer listing {listing_id} not found.")
 
+    previous_status = listing.match_status
+    previous_config_id = (
+        str(listing.configuration_id) if listing.configuration_id else None
+    )
+
     if match_status == "matched_verified":
         if configuration_id is None:
             raise InvalidMatchError(
@@ -117,11 +122,9 @@ async def match_listing_to_configuration(
                 f"(effective status: {effective.effective_status})."
             )
         listing.configuration_id = configuration_id
-    elif match_status in {"rejected", "unmatched"}:
+    elif match_status in {"candidate_review", "rejected", "unmatched"}:
         listing.configuration_id = None
 
-    previous_status = listing.match_status
-    previous_config_id = str(listing.configuration_id) if listing.configuration_id else None
     listing.match_status = match_status
 
     await repo.create_audit_log(
