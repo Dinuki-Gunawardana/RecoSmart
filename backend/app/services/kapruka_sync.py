@@ -11,7 +11,10 @@ from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.integrations.kapruka_mcp.client import KaprukaMCPClient
-from app.integrations.kapruka_mcp.exceptions import KaprukaMCPError
+from app.integrations.kapruka_mcp.exceptions import (
+    KaprukaMCPError,
+    KaprukaRateLimitError,
+)
 from app.integrations.kapruka_mcp.normalizer import is_likely_laptop_candidate
 from app.integrations.kapruka_mcp.schemas import NormalizedKaprukaListing
 from app.models.retailer import SyncLog
@@ -48,6 +51,8 @@ async def run_kapruka_sync(
     queries: list[str] | None = None,
     limit_per_query: int = 20,
     refresh_matched: bool = True,
+    refresh_candidates: bool = False,
+    candidate_refresh_limit: int = 10,
     fetch_candidate_details: bool = False,
     trigger_type: str = "manual",
 ) -> KaprukaSyncReport:
@@ -113,6 +118,41 @@ async def run_kapruka_sync(
                             )
                             for d_item in detail_items:
                                 collected[d_item.external_product_id] = d_item
+
+                    # 3. Optional safe refresh for stale candidate_review listings
+                    if refresh_candidates:
+                        candidates = await repo.list_active_candidate_listings(
+                            retailer_name="kapruka",
+                            limit=candidate_refresh_limit,
+                        )
+                        seen_candidate_parents: set[str] = {
+                            item.parent_product_id for item in collected.values()
+                        }
+                        for c_listing in candidates:
+                            parent_id = c_listing.external_product_id.split("::", 1)[0]
+                            if parent_id in seen_candidate_parents:
+                                continue
+                            seen_candidate_parents.add(parent_id)
+                            try:
+                                detail_items = await mcp_client.get_product(
+                                    parent_id, currency="LKR"
+                                )
+                                for d_item in detail_items:
+                                    collected[d_item.external_product_id] = d_item
+                            except KaprukaRateLimitError as exc:
+                                logger.warning(
+                                    "Stopping candidate refresh due to rate limit: %s",
+                                    exc,
+                                )
+                                break
+                            except KaprukaMCPError as exc:
+                                # Preserve existing observations and availability on failure; do not retry.
+                                logger.warning(
+                                    "Candidate refresh skipped for %s (%s): %s",
+                                    parent_id,
+                                    type(exc).__name__,
+                                    exc,
+                                )
 
                     products_retrieved = len(collected)
                     observed_at = datetime.now(timezone.utc)

@@ -341,3 +341,93 @@ async def test_overlapping_sync_returns_409_conflict() -> None:
                 assert resp.status_code == 409
             finally:
                 kapruka_sync._SYNC_LOCK.release()
+
+
+@pytest.mark.asyncio
+async def test_candidate_refresh_appends_observation_and_handles_timeouts_safely() -> None:
+    """Candidate refresh appends observations when successful and preserves old state on timeout."""
+    settings = _get_test_settings()
+    test_settings = Settings(
+        _env_file=None,
+        APP_ENV="test",
+        POSTGRES_HOST=settings.POSTGRES_HOST,
+        POSTGRES_PORT=settings.POSTGRES_PORT,
+        POSTGRES_USER=settings.POSTGRES_USER,
+        POSTGRES_PASSWORD=settings.POSTGRES_PASSWORD.get_secret_value(),
+        POSTGRES_DB=settings.POSTGRES_TEST_DB,
+        POSTGRES_TEST_DB=settings.POSTGRES_TEST_DB,
+    )
+    app = create_app(test_settings)
+    ext_ok = f"KAP-CAND-OK-{uuid.uuid4().hex[:6]}"
+    ext_timeout = f"KAP-CAND-TO-{uuid.uuid4().hex[:6]}"
+
+    cand_ok_v1 = NormalizedKaprukaListing(
+        external_product_id=ext_ok,
+        parent_product_id=ext_ok,
+        listing_title="Lenovo Candidate OK Laptop",
+        product_url=f"https://www.kapruka.com/buyonline/{ext_ok}",
+        price_amount=Decimal("210000.00"),
+        currency="LKR",
+        availability_status="in_stock",
+    )
+    cand_to_v1 = NormalizedKaprukaListing(
+        external_product_id=ext_timeout,
+        parent_product_id=ext_timeout,
+        listing_title="HP Candidate Timeout Laptop",
+        product_url=f"https://www.kapruka.com/buyonline/{ext_timeout}",
+        price_amount=Decimal("220000.00"),
+        currency="LKR",
+        availability_status="unknown",
+    )
+    cand_ok_v2 = cand_ok_v1.model_copy(update={"price_amount": Decimal("205000.00")})
+
+    async with app.router.lifespan_context(app):
+        sf = app.state.session_factory
+        # 1. Initial search discovers both candidates as candidate_review
+        mock_1 = _make_mock_kapruka_client(search_items=[cand_ok_v1, cand_to_v1])
+        await kapruka_sync.run_kapruka_sync(
+            sf, mock_1, queries=["laptop"], refresh_matched=False, refresh_candidates=False
+        )
+
+        # 2. Candidate refresh with empty search: ext_ok refreshes, ext_timeout raises KaprukaTimeoutError
+        mock_2 = _make_mock_kapruka_client(search_items=[], detail_map={ext_ok: [cand_ok_v2]})
+
+        async def _get_product_with_timeout(parent_id: str, *, currency: str = "LKR"):
+            if parent_id == ext_timeout:
+                raise KaprukaTimeoutError("Timed out")
+            return [cand_ok_v2] if parent_id == ext_ok else []
+
+        mock_2.get_product = AsyncMock(side_effect=_get_product_with_timeout)
+        report = await kapruka_sync.run_kapruka_sync(
+            sf,
+            mock_2,
+            queries=["laptop"],
+            refresh_matched=False,
+            refresh_candidates=True,
+            candidate_refresh_limit=20,
+        )
+        assert report.status == "success"
+
+        async with sf() as session:
+            from app.models.retailer import PriceObservation
+            from app.repositories.retailer import RetailerRepository
+
+            repo = RetailerRepository(session)
+            l_ok = await repo.get_listing_by_external_id("kapruka", ext_ok)
+            l_to = await repo.get_listing_by_external_id("kapruka", ext_timeout)
+            assert l_ok is not None and l_ok.match_status == "candidate_review"
+            assert l_to is not None and l_to.match_status == "candidate_review"
+            obs_ok = (
+                await session.execute(
+                    select(PriceObservation).where(PriceObservation.listing_id == l_ok.id)
+                )
+            ).scalars().all()
+            obs_to = (
+                await session.execute(
+                    select(PriceObservation).where(PriceObservation.listing_id == l_to.id)
+                )
+            ).scalars().all()
+            # ext_ok appended v2 while keeping v1; ext_timeout preserved v1 with unknown stock
+            assert len(obs_ok) == 2
+            assert len(obs_to) == 1
+            assert obs_to[0].availability_status == "unknown"

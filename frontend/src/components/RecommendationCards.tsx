@@ -2,6 +2,7 @@ import type { VerifiedLaptopSummary } from "../types/assistant";
 import {
   formatAvailability,
   formatLkr,
+  formatTimestamp,
   formatVerificationBadge,
   getSafeExternalHref,
 } from "../utils/formatters";
@@ -144,8 +145,15 @@ export function RecommendationCards({
                     </div>
                     <p className="offer-box__meta">
                       Retailer: {primaryOffer.retailer_name}
-                      {primaryOffer.is_stale ? " · Stale (>24h)" : " · Fresh"}
+                      {!primaryOffer.is_stale
+                        ? ` · Recently checked (${formatTimestamp(primaryOffer.observed_at)})`
+                        : primaryOffer.freshness_tier === "older_historical"
+                          ? ` · Older historical record (checked ${formatTimestamp(primaryOffer.observed_at)}) — not current`
+                          : ` · Historical price (checked ${formatTimestamp(primaryOffer.observed_at)}) — not current`}
                     </p>
+                    {item.price_note && (
+                      <p className="offer-box__meta">{item.price_note}</p>
+                    )}
                     {(() => {
                       const safeOfferUrl = getSafeExternalHref(primaryOffer.product_url);
                       return safeOfferUrl ? (
@@ -166,7 +174,7 @@ export function RecommendationCards({
                   </>
                 ) : (
                   <p className="offer-box__empty">
-                    No verified Kapruka offer linked.
+                    {item.price_note || "No verified Kapruka offer linked."}
                   </p>
                 )}
               </div>

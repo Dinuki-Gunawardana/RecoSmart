@@ -72,6 +72,22 @@ class RetailerRepository:
             offset=0,
         )
 
+    async def list_active_candidate_listings(
+        self, *, retailer_name: str = "kapruka", limit: int = 10
+    ) -> list[RetailerListing]:
+        """Return active candidate_review listings ordered oldest-seen first for safe refresh."""
+        stmt = (
+            select(RetailerListing)
+            .where(
+                RetailerListing.retailer_name == retailer_name,
+                RetailerListing.match_status == "candidate_review",
+                RetailerListing.is_active.is_(True),
+            )
+            .order_by(RetailerListing.last_seen_at.asc())
+            .limit(max(1, limit))
+        )
+        return list((await self._session.execute(stmt)).scalars().all())
+
     async def upsert_kapruka_listing(
         self,
         normalized: NormalizedKaprukaListing,

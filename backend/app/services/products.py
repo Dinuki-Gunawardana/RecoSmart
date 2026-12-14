@@ -19,7 +19,7 @@ from app.models.catalog import (
 )
 from app.models.provenance import SpecificationProvenance
 from app.models.retailer import PriceObservation, RetailerListing
-from app.services.listings import compute_staleness
+from app.services.listings import compute_freshness_tier
 from app.services.provenance import (
     ALL_SPECIFICATION_FIELDS,
     compute_effective_verification_status,
@@ -40,6 +40,7 @@ class VerifiedOfferInfo:
     observed_at: str
     age_hours: float
     is_stale: bool
+    freshness_tier: str = "fresh"
 
 
 @dataclass(frozen=True)
@@ -121,7 +122,7 @@ async def _load_latest_offers_by_config(
         obs = latest_obs_by_listing.get(lst.id)
         if obs is None:
             continue
-        age_hours, is_stale = compute_staleness(
+        age_hours, is_stale, freshness_tier = compute_freshness_tier(
             obs.observed_at, freshness_threshold_hours=freshness_threshold_hours
         )
         offer = VerifiedOfferInfo(
@@ -135,6 +136,7 @@ async def _load_latest_offers_by_config(
             observed_at=obs.observed_at.isoformat(),
             age_hours=age_hours,
             is_stale=is_stale,
+            freshness_tier=freshness_tier,
         )
         offers_by_config.setdefault(lst.configuration_id, []).append(offer)
     return offers_by_config
@@ -258,9 +260,14 @@ async def search_verified_laptops(
                 continue
 
         # Offer / budget / stock constraints
-        eligible_offers = [
-            o for o in summary.offers if (not exclude_stale or not o.is_stale)
-        ]
+        # Historical (>24h) and older_historical (>30d) offers must NEVER confirm
+        # current price or budget fit, even when exclude_stale=False.
+        fresh_offers = [o for o in summary.offers if not o.is_stale]
+        eligible_offers = (
+            fresh_offers
+            if exclude_stale
+            else [o for o in summary.offers if o.freshness_tier != "older_historical"]
+        )
         if in_stock_only:
             eligible_offers = [
                 o for o in eligible_offers if o.availability_status == "in_stock"
@@ -270,28 +277,34 @@ async def search_verified_laptops(
 
         budget_status = "not_applicable"
         price_note: str | None = None
-        has_stale_only = bool(summary.offers) and not eligible_offers
+        has_stale_only = bool(summary.offers) and not fresh_offers
+        has_older_historical = bool(summary.offers) and all(
+            o.freshness_tier == "older_historical" for o in summary.offers
+        )
 
         if max_budget_lkr is not None:
-            lkr_offers = [
-                o for o in eligible_offers if o.currency.upper() == "LKR"
+            fresh_lkr_offers = [
+                o for o in fresh_offers if o.currency.upper() == "LKR"
             ]
-            if lkr_offers:
+            if fresh_lkr_offers:
                 within_budget = [
-                    o for o in lkr_offers if o.price_amount <= max_budget_lkr
+                    o for o in fresh_lkr_offers if o.price_amount <= max_budget_lkr
                 ]
                 if not within_budget:
                     continue
                 budget_status = "within_budget"
             else:
                 budget_status = "price_unavailable"
-                price_note = (
-                    "Stale retailer price (>24h) — budget fit not confirmed"
-                    if has_stale_only
-                    else "Price unavailable — budget fit not confirmed"
-                )
+                if has_older_historical:
+                    price_note = "Older historical retailer price (>30d) — budget fit not confirmed"
+                elif has_stale_only:
+                    price_note = "Historical retailer price (>24h) — budget fit not confirmed"
+                else:
+                    price_note = "Price unavailable — budget fit not confirmed"
+        elif has_older_historical:
+            price_note = "Older historical retailer price (>30d) — not a current offer"
         elif has_stale_only:
-            price_note = "Stale retailer price (>24h) — current price unavailable"
+            price_note = "Historical retailer price (>24h) — current price unavailable"
 
         if budget_status != summary.budget_status or price_note != summary.price_note:
             summary = VerifiedLaptopSummary(

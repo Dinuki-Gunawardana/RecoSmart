@@ -188,3 +188,47 @@ async def test_client_detail_cache_avoids_duplicate_calls() -> None:
     assert len(first) == 1
     assert first == second
     assert mock_invoke.await_count == 1
+
+
+def test_compute_freshness_tier_boundaries_and_timezones() -> None:
+    """Verify exact 24h and 30d boundaries and timezone-aware calculations."""
+    from datetime import datetime, timedelta, timezone
+    from app.services.listings import compute_freshness_tier
+
+    fixed_now = datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc)
+
+    # 1. Within 24h -> fresh
+    age, stale, tier = compute_freshness_tier(
+        fixed_now - timedelta(hours=23, minutes=59), now=fixed_now
+    )
+    assert stale is False and tier == "fresh" and age < 24.0
+
+    # 2. Exactly 24h boundary -> fresh
+    age, stale, tier = compute_freshness_tier(
+        fixed_now - timedelta(hours=24), now=fixed_now
+    )
+    assert age == 24.0 and stale is False and tier == "fresh"
+
+    # 3. Older than 24h -> historical
+    age, stale, tier = compute_freshness_tier(
+        fixed_now - timedelta(hours=24, seconds=1), now=fixed_now
+    )
+    assert stale is True and tier == "historical"
+
+    # 4. Exactly 30 days boundary -> historical
+    age, stale, tier = compute_freshness_tier(
+        fixed_now - timedelta(days=30), now=fixed_now
+    )
+    assert age == 720.0 and stale is True and tier == "historical"
+
+    # 5. Older than 30 days -> older_historical
+    age, stale, tier = compute_freshness_tier(
+        fixed_now - timedelta(days=30, seconds=1), now=fixed_now
+    )
+    assert stale is True and tier == "older_historical"
+
+    # 6. Non-UTC timezone-aware timestamp (+05:30) 2 hours before fixed_now
+    lk_tz = timezone(timedelta(hours=5, minutes=30))
+    obs_lk = (fixed_now - timedelta(hours=2)).astimezone(lk_tz)
+    age, stale, tier = compute_freshness_tier(obs_lk, now=fixed_now)
+    assert age == 2.0 and stale is False and tier == "fresh"

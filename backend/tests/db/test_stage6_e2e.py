@@ -1391,3 +1391,157 @@ async def test_regression_different_args_different_tools_and_mixed_batch_allowed
             "retrieve_product_knowledge",
         ]
         assert len(body["rag_citations"]) >= 1
+
+
+@pytest.mark.asyncio
+async def test_r4_historical_and_older_historical_never_confirm_budget_even_with_exclude_stale_false(
+    db_session: AsyncSession,
+) -> None:
+    """Observations >24h ('historical') and >30d ('older_historical') never confirm budget fit."""
+    from datetime import timedelta
+    from sqlalchemy import select
+    from app.services.products import search_verified_laptops
+
+    now = datetime.now(timezone.utc)
+    mfg = (await db_session.execute(select(Manufacturer).where(Manufacturer.name == "Dell"))).scalar_one_or_none()
+    if mfg is None:
+        mfg = Manufacturer(name="Dell")
+        db_session.add(mfg)
+        await db_session.flush()
+    fam = ProductFamily(manufacturer_id=mfg.id, family_name="Latitude R4")
+    db_session.add(fam)
+    await db_session.flush()
+
+    c_hist = ProductConfiguration(
+        manufacturer_id=mfg.id,
+        family_id=fam.id,
+        canonical_name="Dell Latitude R4 Historical 16GB",
+        manufacturer_sku=f"R4HIST-{uuid.uuid4().hex[:6]}",
+        identifier_type="sku",
+        region_code="LK",
+    )
+    c_old = ProductConfiguration(
+        manufacturer_id=mfg.id,
+        family_id=fam.id,
+        canonical_name="Dell Latitude R4 OlderHistorical 16GB",
+        manufacturer_sku=f"R4OLD-{uuid.uuid4().hex[:6]}",
+        identifier_type="sku",
+        region_code="LK",
+    )
+    db_session.add_all([c_hist, c_old])
+    await db_session.flush()
+
+    for cfg in (c_hist, c_old):
+        db_session.add(
+            ProductSpecification(
+                configuration_id=cfg.id,
+                cpu_brand="Intel",
+                cpu_model="Core i5-1335U",
+                ram_gb=16,
+                storage_gb=512,
+                display_size_in=14.0,
+                display_resolution="1920x1080",
+            )
+        )
+
+    doc = ManufacturerSourceDocument(
+        manufacturer_id=mfg.id,
+        document_title="Dell R4 Official Spec",
+        source_type="official_techspec_page",
+        document_scope="exact_sku",
+        source_url=f"https://www.dell.com/r4-{uuid.uuid4().hex[:6]}",
+        retrieved_at=now,
+    )
+    db_session.add(doc)
+    await db_session.flush()
+
+    core_fields = ["cpu_brand", "cpu_model", "ram_gb", "storage_gb", "display_size_in", "display_resolution"]
+    for cfg in (c_hist, c_old):
+        db_session.add(
+            SpecificationProvenance(
+                configuration_id=cfg.id,
+                manufacturer_id=mfg.id,
+                source_document_id=doc.id,
+                verification_status="verified",
+                verified_fields_json=core_fields,
+                conflicting_fields_json=[],
+                verified_by="r4_test",
+                verified_at=now,
+            )
+        )
+
+    sync_log = SyncLog(
+        source="kapruka_mcp",
+        trigger_type="manual",
+        started_at=now,
+        finished_at=now,
+        status="success",
+        requests_made=1,
+        listings_checked=2,
+        observations_recorded=2,
+    )
+    db_session.add(sync_log)
+    await db_session.flush()
+
+    l_hist = RetailerListing(
+        retailer_name="kapruka",
+        external_product_id=f"KAP-R4H-{uuid.uuid4().hex[:6]}",
+        configuration_id=c_hist.id,
+        match_status="matched_verified",
+        listing_title="Dell R4 Historical",
+        product_url="https://www.kapruka.com/r4-hist",
+        last_seen_at=now - timedelta(days=5),
+    )
+    l_old = RetailerListing(
+        retailer_name="kapruka",
+        external_product_id=f"KAP-R4O-{uuid.uuid4().hex[:6]}",
+        configuration_id=c_old.id,
+        match_status="matched_verified",
+        listing_title="Dell R4 OlderHistorical",
+        product_url="https://www.kapruka.com/r4-old",
+        last_seen_at=now - timedelta(days=45),
+    )
+    db_session.add_all([l_hist, l_old])
+    await db_session.flush()
+
+    db_session.add_all([
+        PriceObservation(
+            listing_id=l_hist.id,
+            sync_log_id=sync_log.id,
+            price_amount=Decimal("200000.00"),
+            currency="LKR",
+            availability_status="in_stock",
+            observed_at=now - timedelta(days=5),
+        ),
+        PriceObservation(
+            listing_id=l_old.id,
+            sync_log_id=sync_log.id,
+            price_amount=Decimal("190000.00"),
+            currency="LKR",
+            availability_status="in_stock",
+            observed_at=now - timedelta(days=45),
+        ),
+    ])
+    await db_session.flush()
+
+    # Even with exclude_stale=False, historical/older_historical offers must NOT confirm budget fit
+    results = await search_verified_laptops(
+        db_session,
+        max_budget_lkr=250000.0,
+        min_ram_gb=16,
+        manufacturer="Dell",
+        exclude_stale=False,
+        limit=10,
+    )
+    by_id = {r.configuration_id: r for r in results}
+    assert str(c_hist.id) in by_id
+    assert str(c_old.id) in by_id
+
+    assert by_id[str(c_hist.id)].lowest_fresh_price_lkr is None
+    assert by_id[str(c_hist.id)].budget_status == "price_unavailable"
+    assert by_id[str(c_hist.id)].offers[0].freshness_tier == "historical"
+
+    assert by_id[str(c_old.id)].lowest_fresh_price_lkr is None
+    assert by_id[str(c_old.id)].budget_status == "price_unavailable"
+    assert by_id[str(c_old.id)].offers[0].freshness_tier == "older_historical"
+    assert "Older historical" in (by_id[str(c_old.id)].price_note or "")

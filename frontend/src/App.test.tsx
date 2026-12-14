@@ -640,4 +640,90 @@ describe("RecoSmart App", () => {
     expect(seenRequestIds[0]).toBeTruthy();
     expect(seenRequestIds[1]).toBe(seenRequestIds[0]);
   });
+
+  it("displays fresh vs historical price labels and unconfirmed budget notes accurately", async () => {
+    const freshLaptop: VerifiedLaptopSummary = {
+      ...SAMPLE_LAPTOP_1,
+      offers: [
+        {
+          ...SAMPLE_LAPTOP_1.offers[0],
+          is_stale: false,
+          freshness_tier: "fresh",
+        },
+      ],
+      budget_status: "within_budget",
+    };
+    const historicalLaptop: VerifiedLaptopSummary = {
+      ...SAMPLE_LAPTOP_2,
+      offers: [
+        {
+          listing_id: "offer-hist",
+          retailer_name: "kapruka",
+          listing_title: "HP ProBook 450 G10",
+          product_url: "https://www.kapruka.com/example-probook",
+          price_amount: 240000,
+          currency: "LKR",
+          availability_status: "in_stock",
+          observed_at: "2026-12-01T09:00:00Z",
+          age_hours: 300,
+          is_stale: true,
+          freshness_tier: "historical",
+        },
+      ],
+      lowest_fresh_price_lkr: null,
+      budget_status: "price_unavailable",
+      price_note: "Historical retailer price (>24h) — budget fit not confirmed",
+    };
+
+    const res: AssistantRecommendResponse = {
+      conversation_id: "10101010-1010-1010-1010-101010101010",
+      response_mode: "deterministic_fallback",
+      provider_used: "deterministic_fallback",
+      failover_triggered: false,
+      model_name: null,
+      needs_clarification: false,
+      clarification_questions: [],
+      constraints: {
+        max_budget_lkr: 300000,
+        min_ram_gb: 16,
+        min_storage_gb: null,
+        cpu_brand: null,
+        gpu_type: null,
+        manufacturer: null,
+        in_stock_only: false,
+        exclude_stale: false,
+        compare_requested: false,
+        use_case_keywords: [],
+      },
+      answer: "Found 2 laptops.",
+      recommendations: [freshLaptop, historicalLaptop],
+      comparison: null,
+      rag_citations: [],
+      tool_calls_made: ["search_verified_laptops"],
+    };
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/health")) return jsonResponse(SAMPLE_HEALTH);
+      if (url.includes("/api/v1/assistant/conversations?")) {
+        return jsonResponse({ items: [], total: 0, limit: 30, offset: 0 });
+      }
+      if (url.endsWith("/api/v1/assistant/recommend") && init?.method === "POST") {
+        return jsonResponse(res);
+      }
+      return jsonResponse({ detail: "Not found" }, 404);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    const input = await screen.findByLabelText("Ask about laptops, specs, or budget");
+    await user.type(input, "16GB laptops under LKR 300,000{enter}");
+
+    expect((await screen.findAllByText(/Recently checked/i)).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText(/Historical price \(checked .*\) — not current/i)).toBeInTheDocument();
+    expect(
+      screen.getByText("Historical retailer price (>24h) — budget fit not confirmed"),
+    ).toBeInTheDocument();
+  });
 });

@@ -24,6 +24,7 @@ class PriceObservationResponse(BaseModel):
     observed_at: datetime
     age_hours: float
     is_stale: bool
+    freshness_tier: Literal["fresh", "historical", "older_historical"] = "fresh"
 
 
 class RetailerListingResponse(BaseModel):
@@ -64,6 +65,8 @@ class KaprukaSyncRequest(BaseModel):
     queries: list[str] = Field(default=["laptop"], min_length=1, max_length=5)
     limit_per_query: int = Field(default=20, ge=1, le=50)
     refresh_matched: bool = True
+    refresh_candidates: bool = False
+    candidate_refresh_limit: int = Field(default=10, ge=1, le=20)
     fetch_candidate_details: bool = False
 
 

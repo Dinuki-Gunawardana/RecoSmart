@@ -2,7 +2,7 @@ import type {
   LaptopComparisonPayload,
   VerifiedLaptopSummary,
 } from "../types/assistant";
-import { formatAvailability, formatLkr } from "../utils/formatters";
+import { formatAvailability, formatLkr, formatTimestamp } from "../utils/formatters";
 
 interface ComparisonTableProps {
   comparison: LaptopComparisonPayload | null;
@@ -139,7 +139,13 @@ export function ComparisonTable({
                 const offer = it.offers[0];
                 return (
                   <td key={it.configuration_id}>
-                    {offer ? formatLkr(offer.price_amount) : "No linked offer"}
+                    {offer
+                      ? `${formatLkr(offer.price_amount)} (${
+                          offer.is_stale
+                            ? `Historical: ${formatTimestamp(offer.observed_at)}`
+                            : "Recently checked"
+                        })`
+                      : it.price_note || "No linked offer"}
                   </td>
                 );
               })}

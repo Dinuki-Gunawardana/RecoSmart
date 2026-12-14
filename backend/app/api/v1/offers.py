@@ -20,7 +20,7 @@ from app.schemas.retailer import (
 )
 from app.services.listings import (
     ListingNotFoundError,
-    compute_staleness,
+    compute_freshness_tier,
     get_listing_with_latest_observation,
 )
 
@@ -28,7 +28,7 @@ router = APIRouter(tags=["offers"])
 
 
 def _to_observation_response(obs, *, freshness_hours: int) -> PriceObservationResponse:
-    age_hours, is_stale = compute_staleness(
+    age_hours, is_stale, freshness_tier = compute_freshness_tier(
         obs.observed_at, freshness_threshold_hours=freshness_hours
     )
     return PriceObservationResponse(
@@ -41,6 +41,7 @@ def _to_observation_response(obs, *, freshness_hours: int) -> PriceObservationRe
         observed_at=obs.observed_at,
         age_hours=age_hours,
         is_stale=is_stale,
+        freshness_tier=freshness_tier,
     )
 
 

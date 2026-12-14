@@ -42,6 +42,7 @@ export interface VerifiedOfferInfo {
   observed_at: string;
   age_hours: number;
   is_stale: boolean;
+  freshness_tier?: "fresh" | "historical" | "older_historical" | string;
 }
 
 export interface SourceCitation {
@@ -65,6 +66,8 @@ export interface VerifiedLaptopSummary {
   source_citations: SourceCitation[];
   offers: VerifiedOfferInfo[];
   lowest_fresh_price_lkr: number | null;
+  budget_status?: string;
+  price_note?: string | null;
 }
 
 export interface LaptopComparisonPayload {

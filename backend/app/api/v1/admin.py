@@ -35,7 +35,7 @@ from app.services.listings import (
     ConfigurationNotFoundError,
     InvalidMatchError,
     ListingNotFoundError,
-    compute_staleness,
+    compute_freshness_tier,
     match_listing_to_configuration,
 )
 
@@ -64,7 +64,7 @@ def _serialize_listing(
 ) -> RetailerListingResponse:
     obs_resp = None
     if latest_obs is not None:
-        age_hours, is_stale = compute_staleness(
+        age_hours, is_stale, freshness_tier = compute_freshness_tier(
             latest_obs.observed_at, freshness_threshold_hours=freshness_hours
         )
         obs_resp = PriceObservationResponse(
@@ -77,6 +77,7 @@ def _serialize_listing(
             observed_at=latest_obs.observed_at,
             age_hours=age_hours,
             is_stale=is_stale,
+            freshness_tier=freshness_tier,
         )
     return RetailerListingResponse(
         id=listing.id,
@@ -114,6 +115,8 @@ async def sync_kapruka(
             queries=body.queries,
             limit_per_query=body.limit_per_query,
             refresh_matched=body.refresh_matched,
+            refresh_candidates=body.refresh_candidates,
+            candidate_refresh_limit=body.candidate_refresh_limit,
             fetch_candidate_details=body.fetch_candidate_details,
             trigger_type="manual",
         )
