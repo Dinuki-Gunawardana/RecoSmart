@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import uuid
 from collections.abc import AsyncIterator, Sequence
@@ -16,6 +17,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import BaseTool
+from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -509,3 +511,100 @@ async def test_rag_tool_enforces_eligible_candidate_scoping(
     )
     assert str(seeded["asus"].id) in scoped_res
     assert str(seeded["lenovo"].id) not in scoped_res
+
+
+@pytest.mark.asyncio
+async def test_rag_tool_retrieves_all_doc_types_with_provenance_and_isolation(
+    db_session: AsyncSession,
+) -> None:
+    embedder = _KeywordEmbeddingProvider()
+    seeded = await _seed_agent_catalogue(db_session, embedder)
+    asus_src = (
+        await db_session.execute(
+            select(ManufacturerSourceDocument).where(
+                ManufacturerSourceDocument.manufacturer_id == seeded["asus"].manufacturer_id
+            )
+        )
+    ).scalar_one()
+    lenovo_src = (
+        await db_session.execute(
+            select(ManufacturerSourceDocument).where(
+                ManufacturerSourceDocument.manufacturer_id == seeded["lenovo"].manufacturer_id
+            )
+        )
+    ).scalar_one()
+    await ingest_knowledge_document(
+        db_session,
+        configuration_id=seeded["asus"].id,
+        doc_type="spec_summary",
+        content="ASUS TUF Gaming F15: Intel Core i7-13620H, RTX 4060, 16GB RAM, 512GB SSD.",
+        embedding_provider=embedder,
+        source_document_id=asus_src.id,
+        metadata={"source_urls": [asus_src.source_url]},
+    )
+    await ingest_knowledge_document(
+        db_session,
+        configuration_id=seeded["asus"].id,
+        doc_type="use_case_notes",
+        content="Use-Case Notes: ASUS TUF Gaming F15 is suited for 1080p gaming and GPU workloads.",
+        embedding_provider=embedder,
+        source_document_id=asus_src.id,
+        metadata={"source_urls": [asus_src.source_url]},
+    )
+    await ingest_knowledge_document(
+        db_session,
+        configuration_id=seeded["asus"].id,
+        doc_type="tradeoff_notes",
+        content="Trade-Off Notes: ASUS TUF Gaming F15 gaming chassis prioritizes GPU performance over light travel.",
+        embedding_provider=embedder,
+        source_document_id=asus_src.id,
+        metadata={"source_urls": [asus_src.source_url]},
+    )
+    await ingest_knowledge_document(
+        db_session,
+        configuration_id=seeded["lenovo"].id,
+        doc_type="use_case_notes",
+        content="Use-Case Notes: Lenovo ThinkPad E14 Gen 5 is suited for office and business productivity.",
+        embedding_provider=embedder,
+        source_document_id=lenovo_src.id,
+        metadata={"source_urls": [lenovo_src.source_url]},
+    )
+
+    tools = {t.name: t for t in build_agent_tools(db_session, embedder)}
+    await tools["search_verified_laptops"].ainvoke({})
+
+    asus_all_raw = await tools["retrieve_product_knowledge"].ainvoke(
+        {
+            "query": "gaming performance and tradeoffs",
+            "configuration_ids": [str(seeded["asus"].id)],
+            "top_k": 5,
+        }
+    )
+    asus_all = json.loads(asus_all_raw)
+    assert {item["metadata"]["doc_type"] for item in asus_all} == {
+        "spec_summary",
+        "use_case_notes",
+        "tradeoff_notes",
+    }
+    for item in asus_all:
+        assert item["metadata"]["configuration_id"] == str(seeded["asus"].id)
+        assert item["metadata"]["canonical_name"] == "ASUS TUF Gaming F15"
+        assert item["metadata"]["source_title"] == asus_src.document_title
+        assert item["metadata"]["source_url"] == asus_src.source_url
+
+    tradeoff_only_raw = await tools["retrieve_product_knowledge"].ainvoke(
+        {
+            "query": "gaming tradeoffs",
+            "configuration_ids": [str(seeded["asus"].id)],
+            "doc_types": ["tradeoff_notes"],
+            "top_k": 5,
+        }
+    )
+    tradeoff_only = json.loads(tradeoff_only_raw)
+    assert len(tradeoff_only) == 1
+    assert tradeoff_only[0]["metadata"]["doc_type"] == "tradeoff_notes"
+
+    bad_type_raw = await tools["retrieve_product_knowledge"].ainvoke(
+        {"query": "laptop", "doc_types": ["invalid_type"], "top_k": 5}
+    )
+    assert "Unsupported doc_types" in bad_type_raw

@@ -115,3 +115,75 @@ def test_resolve_product_references_handles_ordinals_and_comparisons() -> None:
         ["id-1", "id-2", "id-3"],
         "alternatives",
     )
+
+
+def test_validate_and_render_llm_answer_allows_user_budget_mentions_only() -> None:
+    c = ProductConstraints(max_budget_lkr=250000.0)
+    recs_no_offer = [
+        {
+            "configuration_id": "cfg-2",
+            "canonical_name": "Lenovo IdeaPad Slim 3",
+            "verification_status": "verified",
+            "verified_specs": {"ram_gb": 8, "storage_gb": 512},
+            "offers": [],
+            "lowest_fresh_price_lkr": None,
+        }
+    ]
+
+    budget_echo = (
+        "For your LKR 250,000 budget, the Lenovo IdeaPad Slim 3 offers 8GB RAM. "
+        "Price unavailable — budget fit not confirmed."
+    )
+    assert (
+        _validate_and_render_llm_answer(budget_echo, c, recs_no_offer, None, [])
+        == budget_echo
+    )
+
+    budget_within = (
+        "Within your budget of LKR 250,000, verified specs include 8GB RAM and 512GB SSD; "
+        "retailer pricing is unavailable."
+    )
+    assert (
+        _validate_and_render_llm_answer(budget_within, c, recs_no_offer, None, [])
+        == budget_within
+    )
+
+    # Product price claim using the same LKR 250,000 number MUST still be rejected
+    fake_price_claim = "The Lenovo IdeaPad Slim 3 is priced at LKR 250,000."
+    rendered_fake = _validate_and_render_llm_answer(
+        fake_price_claim, c, recs_no_offer, None, []
+    )
+    assert "Unsupported or unverified LLM claims were replaced" in rendered_fake
+    assert "Unsupported price claim: LKR 250,000" in rendered_fake
+
+    # Different unverified LKR amount even in budget phrasing MUST be rejected
+    wrong_budget_claim = "For your LKR 220,000 budget, this laptop has 8GB RAM."
+    rendered_wrong = _validate_and_render_llm_answer(
+        wrong_budget_claim, c, recs_no_offer, None, []
+    )
+    assert "Unsupported price claim: LKR 220,000" in rendered_wrong
+
+    # Stale/historical offer price MUST NOT be accepted as a current price
+    recs_stale_offer = [
+        {
+            "configuration_id": "cfg-2",
+            "canonical_name": "Lenovo IdeaPad Slim 3",
+            "verification_status": "verified",
+            "verified_specs": {"ram_gb": 8, "storage_gb": 512},
+            "offers": [
+                {
+                    "price_amount": 245000.0,
+                    "currency": "LKR",
+                    "availability_status": "in_stock",
+                    "is_stale": True,
+                    "freshness_tier": "historical",
+                }
+            ],
+            "lowest_fresh_price_lkr": None,
+        }
+    ]
+    stale_claim = "The Lenovo IdeaPad Slim 3 is priced at LKR 245,000."
+    rendered_stale = _validate_and_render_llm_answer(
+        stale_claim, c, recs_stale_offer, None, []
+    )
+    assert "Unsupported price claim: LKR 245,000" in rendered_stale

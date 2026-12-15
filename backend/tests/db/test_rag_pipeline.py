@@ -27,6 +27,7 @@ from app.rag.embeddings import EMBEDDING_DIMENSION, EmbeddingError
 from app.rag.ingestion import (
     IngestionError,
     ingest_knowledge_document,
+    ingest_verified_catalogue_guidance,
     ingest_verified_catalogue_summaries,
 )
 from app.rag.retriever import RecoSmartVectorRetriever, RetrievalError
@@ -338,3 +339,77 @@ async def test_ingest_verified_catalogue_and_failure_handling(
             session=db_session,
             embedding_provider=embedder,
         ).ainvoke("   ")
+
+
+@pytest.mark.asyncio
+async def test_ingest_verified_catalogue_guidance_excludes_partial_and_is_idempotent(
+    db_session: AsyncSession,
+) -> None:
+    verified_cfg, verified_src = await _seed_test_config(
+        db_session,
+        mfg_name="Lenovo",
+        family_name="LOQ",
+        canonical_name="Lenovo LOQ 15IAX9",
+        sku=f"LOQ-{uuid.uuid4().hex[:6]}",
+        status="verified",
+    )
+    partial_cfg, _ = await _seed_test_config(
+        db_session,
+        mfg_name="HP",
+        family_name="EliteBook",
+        canonical_name="HP EliteBook 840 G10 Partial",
+        sku=f"ELITE-{uuid.uuid4().hex[:6]}",
+        status="partial",
+        verified_fields=["cpu_brand", "ram_gb"],
+    )
+    embedder = _KeywordEmbeddingProvider()
+
+    # Seed spec_summary first to confirm guidance ingestion preserves existing spec_summary rows.
+    await ingest_verified_catalogue_summaries(db_session, embedder)
+
+    report1 = await ingest_verified_catalogue_guidance(db_session, embedder)
+    assert report1.inserted >= 2
+    assert report1.skipped_ineligible >= 1
+
+    verified_docs = (
+        await db_session.execute(
+            select(ProductKnowledgeDocument)
+            .where(ProductKnowledgeDocument.configuration_id == verified_cfg.id)
+            .order_by(ProductKnowledgeDocument.doc_type)
+        )
+    ).scalars().all()
+    assert [d.doc_type for d in verified_docs] == [
+        "spec_summary",
+        "tradeoff_notes",
+        "use_case_notes",
+    ]
+    for doc in verified_docs:
+        assert doc.source_document_id == verified_src.id
+        assert verified_src.source_url in doc.metadata_json["source_urls"]
+
+    partial_docs = (
+        await db_session.execute(
+            select(ProductKnowledgeDocument).where(
+                ProductKnowledgeDocument.configuration_id == partial_cfg.id
+            )
+        )
+    ).scalars().all()
+    assert [d.doc_type for d in partial_docs] == ["spec_summary"]
+
+    # Idempotency check
+    report2 = await ingest_verified_catalogue_guidance(db_session, embedder)
+    assert report2.inserted == 0
+    assert report2.updated >= 2
+
+    guidance_retriever = RecoSmartVectorRetriever(
+        session=db_session,
+        embedding_provider=embedder,
+        top_k=5,
+        configuration_ids=[verified_cfg.id],
+        doc_types=["use_case_notes", "tradeoff_notes"],
+    )
+    retrieved = await guidance_retriever.ainvoke("gaming and office tradeoffs")
+    assert {d.metadata["doc_type"] for d in retrieved} == {
+        "use_case_notes",
+        "tradeoff_notes",
+    }

@@ -40,7 +40,8 @@ _SYSTEM_PROMPT = (
     "identical tool calls with unchanged arguments; instead synthesize a clear, "
     "grounded explanation (or run at most one RAG lookup if candidates exist). "
     "When a verified laptop has no fresh Kapruka price, clearly state "
-    "'Price unavailable — budget fit not confirmed' instead of claiming budget fit."
+    "'Price unavailable — budget fit not confirmed' instead of claiming budget fit. "
+    "Clearly distinguish manufacturer-verified specifications from retailer price and availability evidence."
 )
 
 
@@ -182,9 +183,64 @@ def _format_fallback_answer(
     return "\n".join(lines)
 
 
+_PRODUCT_PRICE_CLAIM_MARKERS = (
+    "priced at",
+    "price of",
+    "price is",
+    "price:",
+    "costs",
+    "costing",
+    "retails",
+    "selling for",
+    "listed at",
+    "available for",
+    "offer of",
+    "offers at",
+    "starting at",
+    "starts at",
+)
+
+_BUDGET_CONTEXT_MARKERS = (
+    "budget",
+    "limit",
+    "cap",
+    "under ",
+    "below ",
+    "up to ",
+    "within ",
+    "max ",
+    "maximum ",
+    "requested",
+    "looking for",
+)
+
+
+def _is_legitimate_budget_mention(
+    lowered: str,
+    start: int,
+    end: int,
+    price: float,
+    constraints: ProductConstraints | None,
+) -> bool:
+    """Return True only when an LKR amount echoes the user's stated budget, not a product price."""
+    if constraints is None or constraints.max_budget_lkr is None:
+        return False
+    if abs(price - float(constraints.max_budget_lkr)) > 1.0:
+        return False
+
+    preceding = lowered[max(0, start - 40) : start]
+    if any(marker in preceding for marker in _PRODUCT_PRICE_CLAIM_MARKERS):
+        return False
+
+    window = lowered[max(0, start - 45) : min(len(lowered), end + 30)]
+    return any(marker in window for marker in _BUDGET_CONTEXT_MARKERS)
+
+
 def _find_unsupported_claims(
     raw_answer: str,
     recommendations: list[dict[str, Any]],
+    *,
+    constraints: ProductConstraints | None = None,
 ) -> list[str]:
     """Check explicit RAM, storage, price, and stock claims against tool outputs."""
     lowered = raw_answer.lower()
@@ -215,11 +271,16 @@ def _find_unsupported_claims(
         for rec in recommendations
         for offer in rec.get("offers", [])
         if offer.get("currency", "").upper() == "LKR"
+        and not offer.get("is_stale", False)
+        and offer.get("freshness_tier", "fresh") == "fresh"
     ]
     for m in re.finditer(r"\b(?:lkr|rs\.?)\s*([\d,]+(?:\.\d+)?)\b", lowered):
         price = float(m.group(1).replace(",", ""))
-        if not any(abs(price - ap) <= 1.0 for ap in allowed_prices):
-            issues.append(f"Unsupported price claim: LKR {price:,.0f}")
+        if any(abs(price - ap) <= 1.0 for ap in allowed_prices):
+            continue
+        if _is_legitimate_budget_mention(lowered, m.start(), m.end(), price, constraints):
+            continue
+        issues.append(f"Unsupported price claim: LKR {price:,.0f}")
 
     allowed_stocks = {
         offer.get("availability_status")
@@ -243,7 +304,9 @@ def _validate_and_render_llm_answer(
 ) -> str:
     """Validate LLM claims against tool outputs and render authoritative facts."""
     cleaned = raw_answer.strip()
-    issues = _find_unsupported_claims(cleaned, recommendations)
+    issues = _find_unsupported_claims(
+        cleaned, recommendations, constraints=constraints
+    )
     grounded_summary = _format_fallback_answer(
         constraints, recommendations, comparison, rag_citations
     )

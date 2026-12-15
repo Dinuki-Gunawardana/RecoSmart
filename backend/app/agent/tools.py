@@ -10,6 +10,7 @@ from langchain_core.tools import BaseTool, tool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.rag.embeddings import EmbeddingProvider
+from app.rag.ingestion import VALID_DOC_TYPES
 from app.rag.retriever import RecoSmartVectorRetriever, RetrievalError
 from app.services.products import (
     compare_laptops as svc_compare_laptops,
@@ -131,6 +132,7 @@ def build_agent_tools(
     async def retrieve_product_knowledge_tool(
         query: str,
         configuration_ids: list[str] | None = None,
+        doc_types: list[str] | None = None,
         top_k: int = 5,
     ) -> str:
         """Retrieve semantic product knowledge via pgvector scoped to eligible configurations."""
@@ -145,6 +147,13 @@ def build_agent_tools(
             )
         if not eligible_config_ids:
             return json.dumps([])
+
+        if doc_types is not None:
+            invalid_types = [dt for dt in doc_types if dt not in VALID_DOC_TYPES]
+            if invalid_types:
+                return json.dumps(
+                    {"error": f"Unsupported doc_types: {', '.join(invalid_types)}"}
+                )
 
         allowed_set = set(eligible_config_ids)
         if configuration_ids is not None:
@@ -166,9 +175,15 @@ def build_agent_tools(
         except ValueError:
             return json.dumps({"error": "Invalid configuration_id in configuration_ids."})
 
+        bounded_top_k = max(1, min(int(top_k), 8))
         key = _cache_key(
             "retrieve_product_knowledge",
-            {"query": query, "configuration_ids": target_ids, "top_k": top_k},
+            {
+                "query": query,
+                "configuration_ids": target_ids,
+                "doc_types": doc_types,
+                "top_k": bounded_top_k,
+            },
         )
         if key in tool_cache:
             return tool_cache[key]
@@ -176,8 +191,9 @@ def build_agent_tools(
         retriever = RecoSmartVectorRetriever(
             session=session,
             embedding_provider=embedding_provider,
-            top_k=top_k,
+            top_k=bounded_top_k,
             configuration_ids=parsed_ids,
+            doc_types=doc_types,
         )
         try:
             docs = await retriever.ainvoke(query)
@@ -191,6 +207,7 @@ def build_agent_tools(
                 "metadata": {
                     "configuration_id": doc.metadata.get("configuration_id"),
                     "canonical_name": doc.metadata.get("canonical_name"),
+                    "doc_type": doc.metadata.get("doc_type"),
                     "verification_status": doc.metadata.get("verification_status"),
                     "is_partial": doc.metadata.get("is_partial"),
                     "source_title": doc.metadata.get("source_title"),
